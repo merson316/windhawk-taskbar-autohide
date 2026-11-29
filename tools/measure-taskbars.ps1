@@ -35,135 +35,9 @@ param(
     [string]$Class = ""
 )
 
-Add-Type @"
-using System;
-using System.Collections.Generic;
-using System.Runtime.InteropServices;
-using System.Text;
-
-public class TaskbarMeasure {
-    [StructLayout(LayoutKind.Sequential)]
-    public struct RECT { public int Left, Top, Right, Bottom; }
-    [StructLayout(LayoutKind.Sequential)]
-    public struct POINT { public int X, Y; }
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    public struct MONITORINFOEX {
-        public int cbSize; public RECT rcMonitor; public RECT rcWork; public uint dwFlags;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string szDevice;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    public struct APPBARDATA {
-        public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge;
-        public RECT rc; public IntPtr lParam;
-    }
-    public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdc, IntPtr rect, IntPtr data);
-
-    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
-    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonitorEnumProc proc, IntPtr data);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFOEX info);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string cls, string title);
-    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
-    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hWnd);
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
-    [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
-    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr hMonitor, int type, out uint x, out uint y);
-    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hWnd, int attr, out int value, int size);
-    [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
-
-    public class Monitor {
-        public string Device; public bool Primary; public uint Dpi;
-        public int Left, Top, Right, Bottom;
-    }
-    public class Taskbar {
-        public string Class; public long Hwnd; public uint Dpi; public bool Visible; public bool Cloaked;
-        public int Left, Top, Right, Bottom;
-        // Pixels of the window on each monitor, as "device=count" in monitor order.
-        public string Split; public string MostlyOn;
-    }
-    public class Snapshot {
-        public List<Monitor> Monitors = new List<Monitor>();
-        public List<Taskbar> Taskbars = new List<Taskbar>();
-        public int CursorX, CursorY; public bool AutoHide;
-        // What Windows reports as the taskbar's edge and rectangle (ABM_GETTASKBARPOS).
-        public uint ReportedEdge; public int ReportedLeft, ReportedTop, ReportedRight, ReportedBottom;
-    }
-
-    static long Overlap(RECT a, Monitor m) {
-        long w = Math.Min(a.Right, m.Right) - Math.Max(a.Left, m.Left);
-        long h = Math.Min(a.Bottom, m.Bottom) - Math.Max(a.Top, m.Top);
-        return (w > 0 && h > 0) ? w * h : 0;
-    }
-
-    public static Snapshot Take() { return Take(null); }
-
-    public static Snapshot Take(string extraClass) {
-        // Per-monitor aware v2 for this thread, so every rectangle is in
-        // physical pixels whatever the PowerShell host declares.
-        IntPtr old = SetThreadDpiAwarenessContext(new IntPtr(-4));
-        try {
-            Snapshot s = new Snapshot();
-            EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate(IntPtr h, IntPtr hdc, IntPtr r, IntPtr d) {
-                MONITORINFOEX mi = new MONITORINFOEX();
-                mi.cbSize = Marshal.SizeOf(typeof(MONITORINFOEX));
-                if (GetMonitorInfoW(h, ref mi)) {
-                    Monitor m = new Monitor();
-                    m.Device = mi.szDevice.Replace("\\\\.\\", "");
-                    m.Primary = (mi.dwFlags & 1) != 0;
-                    m.Left = mi.rcMonitor.Left; m.Top = mi.rcMonitor.Top;
-                    m.Right = mi.rcMonitor.Right; m.Bottom = mi.rcMonitor.Bottom;
-                    uint x, y;
-                    m.Dpi = GetDpiForMonitor(h, 0, out x, out y) == 0 ? x : 0;   // MDT_EFFECTIVE_DPI
-                    s.Monitors.Add(m);
-                }
-                return true;
-            }, IntPtr.Zero);
-
-            List<string> classes = new List<string>(new string[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" });
-            if (!String.IsNullOrEmpty(extraClass)) classes.Add(extraClass);
-            foreach (string cls in classes) {
-                IntPtr w = IntPtr.Zero;
-                while ((w = FindWindowExW(IntPtr.Zero, w, cls, null)) != IntPtr.Zero) {
-                    Taskbar t = new Taskbar();
-                    RECT r; GetWindowRect(w, out r);
-                    t.Class = cls; t.Hwnd = w.ToInt64(); t.Dpi = GetDpiForWindow(w);
-                    t.Visible = IsWindowVisible(w);
-                    int cloaked = 0;
-                    DwmGetWindowAttribute(w, 14, out cloaked, 4);   // DWMWA_CLOAKED
-                    t.Cloaked = cloaked != 0;
-                    t.Left = r.Left; t.Top = r.Top; t.Right = r.Right; t.Bottom = r.Bottom;
-                    StringBuilder split = new StringBuilder();
-                    long best = 0;
-                    t.MostlyOn = "(no monitor)";
-                    foreach (Monitor m in s.Monitors) {
-                        long px = Overlap(r, m);
-                        if (px == 0) continue;
-                        if (split.Length > 0) split.Append(' ');
-                        split.Append(m.Device).Append('=').Append(px);
-                        if (px > best) { best = px; t.MostlyOn = m.Device; }
-                    }
-                    t.Split = split.ToString();
-                    s.Taskbars.Add(t);
-                }
-            }
-
-            POINT p; GetCursorPos(out p);
-            s.CursorX = p.X; s.CursorY = p.Y;
-            APPBARDATA abd = new APPBARDATA();
-            abd.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
-            s.AutoHide = (SHAppBarMessage(4, ref abd).ToUInt64() & 1) != 0;   // ABM_GETSTATE, ABS_AUTOHIDE
-            APPBARDATA pos = new APPBARDATA();
-            pos.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
-            SHAppBarMessage(5, ref pos);                                       // ABM_GETTASKBARPOS
-            s.ReportedEdge = pos.uEdge;
-            s.ReportedLeft = pos.rc.Left; s.ReportedTop = pos.rc.Top;
-            s.ReportedRight = pos.rc.Right; s.ReportedBottom = pos.rc.Bottom;
-            return s;
-        } finally {
-            SetThreadDpiAwarenessContext(old);
-        }
-    }
-}
-"@
+# The C# is in tools/taskbar-native.cs and tools/measure-taskbars.cs.
+. (Join-Path $PSScriptRoot 'taskbar-common.ps1')
+Import-TaskbarTypes
 
 function Format-Rect($o) { "({0},{1},{2},{3}) {4}x{5}" -f $o.Left, $o.Top, $o.Right, $o.Bottom, ($o.Right - $o.Left), ($o.Bottom - $o.Top) }
 
@@ -175,16 +49,10 @@ function Format-Taskbar($t) {
 
 function Get-Context {
     $adv = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -ErrorAction SilentlyContinue
-    $mod = $false
-    foreach ($p in Get-Process explorer -ErrorAction SilentlyContinue) {
-        try {
-            if ($p.Modules | Where-Object { $_.ModuleName -like '*taskbar-autohide-any-edge*' }) { $mod = $true }
-        } catch { }
-    }
     [ordered]@{
         time        = (Get-Date).ToString('o')
-        taskbarDll  = (Get-Item "$env:WINDIR\System32\taskbar.dll").VersionInfo.FileVersionRaw.ToString()
-        modLoaded   = $mod
+        taskbarDll  = Taskbar-DllVersion
+        modLoaded   = Mod-Loaded
         allDisplays = [int]$adv.MMTaskbarEnabled
         alignment   = [int]$adv.TaskbarAl
     }

@@ -60,12 +60,23 @@ SRC=src/taskbar-autohide-any-edge.wh.cpp
 # release as it is" apart from a failure (1, or whatever a failing command
 # returns under set -e) that a later run may get past, such as a network
 # error or the signing key not being loaded yet.
-R=1 D=1 U=1; [ -z "$AUTO" ] || R=3 D=10 U=11
-if [ -n "$AUTO" ]; then CLOSE="Released automatically in v$V once CI passed."
-else CLOSE="Rebased onto main with signed commits and released in v$V."; fi
-if [ -n "$AUTO" ]; then FINISH="tools/release.sh $V --pr $PR --auto --sha $PINNED"
-else FINISH="tools/release.sh $V${PR:+ --pr $PR}"; fi
+if [ -n "$AUTO" ]; then
+  R=3 D=10 U=11
+  CLOSE="Released automatically in v$V once CI passed."
+  FINISH="tools/release.sh $V --pr $PR --auto --sha $PINNED"
+else
+  R=1 D=1 U=1
+  CLOSE="Rebased onto main with signed commits and released in v$V."
+  FINISH="tools/release.sh $V${PR:+ --pr $PR}"
+fi
 jget() { python3 -c "import json,sys; v=json.load(sys.stdin).get('$1'); print('' if v is None else v)"; }
+# Whether PR #$PR's head on GitHub is commit $1. A failed fetch exits with its
+# own code, as under set -e (which does not apply inside a function called
+# from ||).
+pr_head_is() {
+  git fetch -q --no-tags origin "refs/pull/$PR/head" || exit
+  [ "$(git rev-parse FETCH_HEAD)" = "$1" ]
+}
 warn() { echo "warning: $*" >&2; }
 finish() {   # $1 = new: the release was just made. Best effort: it exists either way.
   [ -n "$PR" ] || return 0
@@ -116,8 +127,7 @@ if git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
   if [ -n "$AUTO" ]; then
     # Every build PR bumps to the same version, so v$V on main may be another
     # PR's release: resume only if it holds this PR's change.
-    git fetch -q --no-tags origin "refs/pull/$PR/head"
-    [ "$(git rev-parse FETCH_HEAD)" = "$PINNED" ] || { echo "PR #$PR moved: head is not ${PINNED:0:12}" >&2; exit "$R"; }
+    pr_head_is "$PINNED" || { echo "PR #$PR moved: head is not ${PINNED:0:12}" >&2; exit "$R"; }
     git merge-base --is-ancestor "$PINNED" "$BASE" ||
       [ "$(git rev-parse "$PINNED:$SRC")" = "$(git rev-parse "v$V:$SRC")" ] ||
       { echo "v$V on main is another PR's release, not PR #$PR's; not resuming" >&2; exit 1; }
@@ -142,24 +152,22 @@ if [ -n "$PR" ] && [ -z "$RESUME" ]; then
   # change what runs: same repo only, src/ and README.md only, and exactly
   # the commit shown here.
   INFO=$(gh pr view "$PR" --json isCrossRepository,isDraft,headRefOid,headRefName,baseRefName,body)
-  field() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)" <<<"$INFO"; }
-  [ "$(field "d['isCrossRepository']")" = False ] || { echo "PR #$PR is from a fork; refusing" >&2; exit "$R"; }
-  if [ -n "$AUTO" ] && [[ "$(field "d['headRefName']")" != build/* ]]; then
+  [ "$(jget isCrossRepository <<<"$INFO")" = False ] || { echo "PR #$PR is from a fork; refusing" >&2; exit "$R"; }
+  if [ -n "$AUTO" ] && [[ "$(jget headRefName <<<"$INFO")" != build/* ]]; then
     echo "PR #$PR is not from a build/ branch; refusing" >&2; exit "$R"
   fi
-  [ "$(field "d['baseRefName']")" = main ] || { echo "PR #$PR does not target main; refusing" >&2; exit "$R"; }
-  [ "$(field "d['isDraft']")" = False ] || { echo "PR #$PR is still a draft; mark it ready once tested" >&2; exit "$D"; }
-  if [ -z "$AUTO" ] && field "d['body']" | grep -E '^[[:space:]]*- \[ \]' >/dev/null; then
+  [ "$(jget baseRefName <<<"$INFO")" = main ] || { echo "PR #$PR does not target main; refusing" >&2; exit "$R"; }
+  [ "$(jget isDraft <<<"$INFO")" = False ] || { echo "PR #$PR is still a draft; mark it ready once tested" >&2; exit "$D"; }
+  if [ -z "$AUTO" ] && jget body <<<"$INFO" | grep -E '^[[:space:]]*- \[ \]' >/dev/null; then
     echo "PR #$PR has unticked checklist items; finish testing first" >&2; exit "$R"
   fi
-  SHA=$(field "d['headRefOid']")
+  SHA=$(jget headRefOid <<<"$INFO")
   [ -z "$AUTO" ] || [ "$SHA" = "$PINNED" ] || { echo "PR #$PR moved: head is ${SHA:0:12}, expected ${PINNED:0:12}" >&2; exit "$R"; }
   if [ -z "$OSB" ] && [ -z "$AUTO" ]; then
-    OSB=$(field "d['body']" | sed -n 's/.*Tested on OS build (winver): `\([0-9][0-9.]*\)`.*/\1/p' | head -1)
+    OSB=$(jget body <<<"$INFO" | sed -n 's/.*Tested on OS build (winver): `\([0-9][0-9.]*\)`.*/\1/p' | head -1)
   fi
   [ -n "$OSB" ] || [ -n "$AUTO" ] || { echo "PR #$PR does not record the tested OS build" >&2; exit "$R"; }
-  git fetch -q --no-tags origin "refs/pull/$PR/head"
-  [ "$(git rev-parse FETCH_HEAD)" = "$SHA" ] || { echo "PR #$PR moved while releasing; refusing" >&2; exit "$R"; }
+  pr_head_is "$SHA" || { echo "PR #$PR moved while releasing; refusing" >&2; exit "$R"; }
   # Judge the commits that will be applied, not GitHub's (truncatable) file list.
   [ -z "$(git rev-list --merges "$BASE..$SHA")" ] || { echo "PR #$PR contains a merge commit; refusing" >&2; exit "$R"; }
   check_paths() {   # stdin: git --raw lines; refuse paths outside src/ and README.md, and non-regular files
@@ -208,8 +216,7 @@ NOTES_ARGS=()
 if [ -n "$AUTO" ]; then
   # Build and reference come from the watcher's commit message; failing that,
   # from the README row the PR adds. With neither, refuse: the notes would lie.
-  git fetch -q --no-tags origin "refs/pull/$PR/head"
-  [ "$(git rev-parse FETCH_HEAD)" = "$PINNED" ] || { echo "PR #$PR moved while releasing; refusing" >&2; exit "$R"; }
+  pr_head_is "$PINNED" || { echo "PR #$PR moved while releasing; refusing" >&2; exit "$R"; }
   MSG=$(git log -1 --format=%B "$PINNED")
   NEWBUILD=$(sed -n '1s/^feat: built-in addresses for taskbar\.dll \([0-9][0-9.]*\)$/\1/p' <<<"$MSG")
   REF=$(sed -n 's/^Matched against \([0-9][0-9.]*\) by tools\/match-build\.py\.$/\1/p' <<<"$MSG" | head -1)
@@ -229,7 +236,7 @@ cp "$SRC" "$WORK/taskbar-autohide-any-edge.wh.cpp"
 # The same mod with its detailed log on, for whoever reports a problem. A
 # version from before the switch existed has no such build.
 ASSETS=("$WORK/taskbar-autohide-any-edge.wh.cpp")
-if grep -q '^// #define TASKBAR_AUTOHIDE_DEBUG\r\?$' "$SRC" && [ -f tools/make_debug_build.py ]; then
+if grep -q '^// #define TASKBAR_AUTOHIDE_DEBUG\r\?$' "$SRC"; then
   .venv/bin/python tools/make_debug_build.py "$SRC" "$WORK/taskbar-autohide-any-edge.debug.wh.cpp"
   ASSETS+=("$WORK/taskbar-autohide-any-edge.debug.wh.cpp")
 fi

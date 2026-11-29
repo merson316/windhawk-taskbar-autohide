@@ -1,7 +1,6 @@
 """Whether a taskbar build should work with a mod version: its symbols resolve,
 and its code passes the checks the mod runs when it loads."""
-from . import HOOKED, scan
-from .pdb import publics
+from . import HOOKED, pdb_rvas, scan
 
 
 def accepted_layouts(src_text):
@@ -27,8 +26,7 @@ def layout(pe, rva):
 
 def check_build(pe, pdb_path, rvas=None):
     if rvas is None:
-        found = publics(pdb_path, list(HOOKED.values()))
-        rvas = {f: found[n] for f, n in HOOKED.items() if n in found}
+        rvas = pdb_rvas(pdb_path, HOOKED)
     resolved = all(f in rvas for f in HOOKED) if pdb_path else None
     out = {'taskbar': pe.file_version(), 'resolved': resolved, 'layout': None, 'durations': False}
     if 'getAutoHideFlags' in rvas:

@@ -19,6 +19,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
+          cache: pip
+          cache-dependency-path: tools/requirements.txt
       # The release and watcher tests clone this repo and work on its main
       # branch, so main must be the commit under test (a PR checks out detached).
       - run: git switch -q -C main
@@ -43,6 +45,13 @@ jobs:
           git config --global maintenance.auto false
           git config --global gc.auto 0
       - run: python -m venv .venv && .venv/bin/pip install -q -r tools/requirements.txt
+      # The taskbar.dll builds and PDBs the fixtures fetch from msdl
+      # (tools/matcher/reference.py CACHE), kept between runs.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/taskbar-matcher
+          key: taskbar-fixtures-${{ runner.os }}-${{ hashFiles('tests/conftest.py') }}
+          restore-keys: taskbar-fixtures-${{ runner.os }}-
       # Real taskbar.dll builds and PDBs come from Microsoft's symbol server;
       # a test that cannot get one fails here instead of skipping.
       - run: .venv/bin/pytest tests -q -rs
@@ -63,6 +72,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
+          cache: pip
+          cache-dependency-path: tools/requirements.txt
       # The offline installer carries the same compiler and engine a user's
       # Windhawk compiles the mod with. It is unpacked, never run.
       - name: Unpack Windhawk ${{ env.WINDHAWK_VERSION }}
@@ -89,9 +100,16 @@ jobs:
       - run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/install-mod.Tests.ps1
         shell: pwsh
       - run: python -m pip install -q -r tools/requirements.txt
-      # The mod's check on its built-in addresses, compiled and run against the
-      # real taskbar.dll each entry was matched for, and the mod's pure logic,
-      # compiled on its own.
-      - run: python -m pytest tests/test_mod_guard.py tests/test_mod_logic.py tests/test_debug_build.py -q -rs
+      # The taskbar.dll builds and PDBs the fixtures fetch from msdl
+      # (tools/matcher/reference.py CACHE), kept between runs.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/taskbar-matcher
+          key: taskbar-fixtures-${{ runner.os }}-${{ hashFiles('tests/conftest.py') }}
+          restore-keys: taskbar-fixtures-${{ runner.os }}-
+      # The mod compiled with Windhawk's compiler: its check on its built-in
+      # addresses and its hook set-up, run against the real taskbar.dll each
+      # entry was matched for, and its pure logic, compiled on its own.
+      - run: python -m pytest tests/test_hook_table.py tests/test_symbol_cache.py tests/test_mod_logic.py tests/test_debug_build.py -q -rs
         env:
           TASKBAR_FIXTURES: required

@@ -4,15 +4,16 @@ on. One line differs, and nothing else.
     tools/make_debug_build.py [mod.wh.cpp] [out.wh.cpp]     (default: the shipped mod, to stdout)
 """
 import os
+import re
 import sys
 
-import re
+from matcher.apply import SRC as _SRC
 
 # The switch, on a line of its own, whatever the line ending: a checkout on
 # Windows may have CRLF.
 OFF = re.compile(r'(?m)^// #define TASKBAR_AUTOHIDE_DEBUG(?=\r?$)')
 ON = '#define TASKBAR_AUTOHIDE_DEBUG'
-SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'taskbar-autohide-any-edge.wh.cpp')
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', _SRC)
 
 
 def has_switch(source):

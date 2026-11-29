@@ -56,7 +56,7 @@ WINDHAWK = os.environ.get('WINDHAWK_DIR', '/mnt/c/Program Files/Windhawk')
 
 
 def test_debug_build_compiles(tmp_path):
-    # Needs Windhawk's compiler, as tests/test_mod_guard.py does: skipped
+    # Needs Windhawk's compiler, as tests/windhawk_compiler.py does: skipped
     # where it is not installed, required where CI names it.
     if os.name == 'nt':
         # On Windows itself the script needs Git's bash, which Python does not

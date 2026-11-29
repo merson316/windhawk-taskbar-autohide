@@ -9,6 +9,7 @@ $script = Join-Path $PSScriptRoot '..\tools\install-mod.ps1'
 $root = 'HKCU:\Software\TaskbarAutohideTest'
 $key = "$root\mod"
 $mod = 'local@taskbar-autohide-any-edge'
+$oldDll = "${mod}_1.18.0_500841.dll"
 $failed = 0
 
 function Setup {
@@ -17,11 +18,11 @@ function Setup {
     $data = Join-Path $tmp 'data'
     New-Item -ItemType Directory -Force $staging, "$data\Engine\Mods\64", "$data\ModsSource" | Out-Null
     [IO.File]::WriteAllText("$data\ModsSource\$mod.wh.cpp", "// @version 1.18.0`n")
-    [IO.File]::WriteAllText("$data\Engine\Mods\64\${mod}_1.18.0_500841.dll", 'MZ old')
+    [IO.File]::WriteAllText("$data\Engine\Mods\64\$oldDll", 'MZ old')
     if (Test-Path $root) { Remove-Item $root -Recurse -Force }
     New-Item $key -Force | Out-Null
     New-ItemProperty $key -Name Version -Value '1.18.0' | Out-Null
-    New-ItemProperty $key -Name LibraryFileName -Value "${mod}_1.18.0_500841.dll" | Out-Null
+    New-ItemProperty $key -Name LibraryFileName -Value $oldDll | Out-Null
     New-ItemProperty $key -Name Disabled -Value 1 -PropertyType DWord | Out-Null
     New-ItemProperty $key -Name LoggingEnabled -Value 1 -PropertyType DWord | Out-Null
     New-Item "$key\Settings" -Force | Out-Null
@@ -43,12 +44,16 @@ function Run($t) {
 
 function Assert($cond, $what) { if (-not $cond) { throw "failed: $what" } }
 
+# The installed version, as Setup leaves it, still in the registry key $p.
+function InstallUntouched($p) {
+    Assert ($p.Version -eq '1.18.0') 'Version unchanged'
+    Assert ($p.LibraryFileName -eq $oldDll) 'LibraryFileName unchanged'
+}
+
 function Unchanged($t, $r) {
     Assert (-not $r.ok) 'ok is false'
     Assert ($r.error) 'an error is given'
-    $p = Get-ItemProperty $key
-    Assert ($p.Version -eq '1.18.0') 'Version unchanged'
-    Assert ($p.LibraryFileName -eq "${mod}_1.18.0_500841.dll") 'LibraryFileName unchanged'
+    InstallUntouched (Get-ItemProperty $key)
     Assert (@(Get-ChildItem "$($t.Data)\Engine\Mods\64").Count -eq 1) 'no DLL copied'
     Assert ((Get-Content -Raw "$($t.Data)\ModsSource\$mod.wh.cpp") -match '1\.18\.0') 'source unchanged'
 }
@@ -78,7 +83,7 @@ Test 'Install keeps Disabled and Settings' {
     Assert ($r.dll -eq $p.LibraryFileName) 'result names the DLL'
     $dll = "$($t.Data)\Engine\Mods\64\$($p.LibraryFileName)"
     Assert ((Get-Content -Raw $dll) -eq 'MZ new') 'DLL copied'
-    Assert (Test-Path "$($t.Data)\Engine\Mods\64\${mod}_1.18.0_500841.dll") 'old DLL kept'
+    Assert (Test-Path "$($t.Data)\Engine\Mods\64\$oldDll") 'old DLL kept'
     Assert ((Get-Content -Raw "$($t.Data)\ModsSource\$mod.wh.cpp") -match '@version 1\.19\.0') 'source copied'
     Assert ($p.Disabled -eq 1) 'Disabled kept'
     Assert ($p.LoggingEnabled -eq 1) 'LoggingEnabled kept'
@@ -86,34 +91,21 @@ Test 'Install keeps Disabled and Settings' {
     Assert (-not (Test-Path "$($t.Staging)\request.json")) 'request consumed'
 }
 
-Test 'Refuses older version' {
-    param($t)
-    Request $t '1.17.0'
-    Unchanged $t (Run $t)
-}
-
-Test 'Refuses same version' {
-    param($t)
-    Request $t '1.18.0'
-    Unchanged $t (Run $t)
-}
-
-Test 'Refuses source version mismatch' {
-    param($t)
-    Request $t '1.19.0' '1.20.0'
-    Unchanged $t (Run $t)
-}
-
-Test 'Refuses empty dll' {
-    param($t)
-    Request $t '1.19.0' '1.19.0' ''
-    Unchanged $t (Run $t)
-}
-
-Test 'Refuses bad version' {
-    param($t)
-    Request $t '1.19.0-x'
-    Unchanged $t (Run $t)
+# Requests refused with nothing installed: the test name, then Request's
+# arguments after $t. The body reads $refusal from this (script) scope.
+foreach ($refusal in @(
+    @('older version', '1.17.0'),
+    @('same version', '1.18.0'),
+    @('source version mismatch', '1.19.0', '1.20.0'),
+    @('empty dll', '1.19.0', '1.19.0', ''),
+    @('bad version', '1.19.0-x')
+)) {
+    Test "Refuses $($refusal[0])" {
+        param($t)
+        $requestArgs = @($refusal | Select-Object -Skip 1)
+        Request $t @requestArgs
+        Unchanged $t (Run $t)
+    }
 }
 
 Test 'Refuses missing request' {
@@ -209,8 +201,7 @@ Test 'Settings request writes the values and tells Windhawk' {
     Assert ($s.edge -eq 'top') 'other settings left alone'
     $p = Get-ItemProperty $key
     Assert ($p.SettingsChangeTime -gt 0) 'SettingsChangeTime set'
-    Assert ($p.Version -eq '1.18.0') 'Version unchanged'
-    Assert ($p.LibraryFileName -eq "${mod}_1.18.0_500841.dll") 'LibraryFileName unchanged'
+    InstallUntouched $p
     Assert (@(Get-ChildItem "$($t.Data)\Engine\Mods\64").Count -eq 1) 'no DLL copied'
     Assert (-not (Test-Path "$($t.Staging)\request.json")) 'request read once'
 }
@@ -240,8 +231,7 @@ Test 'Disabled request switches the mod off and on and touches nothing else' {
     Assert ($r.ok) "ok: $($r.error)"
     $p = Get-ItemProperty $key
     Assert ($p.Disabled -eq 0) 'Disabled cleared'
-    Assert ($p.Version -eq '1.18.0') 'Version unchanged'
-    Assert ($p.LibraryFileName -eq "${mod}_1.18.0_500841.dll") 'LibraryFileName unchanged'
+    InstallUntouched $p
     [IO.File]::WriteAllText("$($t.Staging)\request.json", '{"disabled": 1}')
     $r = Run $t
     Assert ($r.ok) "ok: $($r.error)"
@@ -254,6 +244,28 @@ Test 'Disabled request refuses anything but 0 or 1' {
     $r = Run $t
     Assert (-not $r.ok) 'refused'
     Assert ((Get-ItemProperty $key).Disabled -eq 1) 'Disabled unchanged'
+}
+
+# Requests for more than one thing, or for nothing: the test name, then the
+# request. Each is refused, and none of it is applied.
+foreach ($mixed in @(
+    @('version and settings', '{"version": "1.19.0", "settings": {"hideFully": 0}}'),
+    @('version and switch', '{"version": "1.19.0", "disabled": 0}'),
+    @('settings and switch', '{"settings": {"hideFully": 0}, "disabled": 0}'),
+    @('empty request', '{}')
+)) {
+    Test "Refuses $($mixed[0])" {
+        param($t)
+        Request $t '1.19.0'
+        [IO.File]::WriteAllText("$($t.Staging)\request.json", $mixed[1])
+        $r = Run $t
+        Assert ($r.error -match 'exactly one') "error: $($r.error)"
+        Unchanged $t $r
+        $p = Get-ItemProperty $key
+        Assert ($p.Disabled -eq 1) 'Disabled unchanged'
+        Assert (-not $p.SettingsChangeTime) 'nothing announced'
+        Assert ($null -eq (Get-ItemProperty "$key\Settings").hideFully) 'no setting written'
+    }
 }
 
 if ($failed) { Write-Host "$failed failed"; exit 1 }

@@ -5,19 +5,15 @@ use a fake Windhawk tree, a fake registry and a fake task; nothing here
 touches the real Windhawk, the registry or the task scheduler."""
 import json
 import os
-import subprocess
 import sys
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(__file__))
-from test_autorelease import ar, git, world  # noqa: E402,F401  (fixtures)
-from test_watch import msdl  # noqa: E402,F401  (fixture)
+from conftest import REPO, SRC, git  # noqa: E402
 
 import windhawk_install as wi  # noqa: E402
 
-REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-SRC = 'src/taskbar-autohide-any-edge.wh.cpp'
 KEY = r'HKLM\SOFTWARE\Windhawk\Engine\Mods\local@taskbar-autohide-any-edge'
 DLL = 'local@taskbar-autohide-any-edge_1.18.0_500841.dll'
 INI = ('\r\n[Storage]\r\nPortable={portable}\r\nCompilerPath=Compiler\r\nEnginePath=Engine\\1.7.3\r\n'
@@ -164,8 +160,11 @@ def test_install_task_runs_hidden():
     # Started after every release: a console must not flash up.
     with open(os.path.join(REPO, 'tools/install-watch-task.ps1')) as f:
         text = f.read()
+    helper = text[text.index('function Headless-Action'):]
+    helper = helper[:helper.index('\n}')]
+    assert '-Execute "conhost.exe"' in helper and '--headless $command' in helper
     action = text[text.index('$installAction ='):text.index('$principal')]
-    assert '-Execute "conhost.exe"' in action and '--headless powershell.exe' in action
+    assert 'Headless-Action "powershell.exe' in action
 
 
 class Install:

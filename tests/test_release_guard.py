@@ -1,36 +1,23 @@
 """release.sh --pr runs with the signing key loaded, so it must refuse a PR
 that could change what runs: from a fork, touching anything but src/ and
 README.md in any commit, containing a merge or a non-regular file."""
-import http.server
 import json
 import os
 import re
 import sys
 import subprocess
-import threading
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'tools'))
-from conftest import FAKE  # noqa: E402
-from matcher.apply import apply_entry  # noqa: E402
-
-REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-
-
-def git(cwd, *args):
-    return subprocess.run(['git', '-C', str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
+from conftest import FAKE, REPO, SRC, bare_origin, git  # noqa: E402
+from matcher.apply import apply_entry, mod_version, next_minor  # noqa: E402
 
 
 @pytest.fixture
 def setup(tmp_path):
-    origin = tmp_path / 'origin.git'
-    subprocess.run(['git', 'clone', '-q', '--bare', REPO, str(origin)], check=True)
-    # Clones check out main even when this repo is on a feature branch.
-    git(origin, 'symbolic-ref', 'HEAD', 'refs/heads/main')
-    # ...and test what is checked out here, not whatever main happens to be.
-    git(origin, 'update-ref', 'refs/heads/main', git(REPO, 'rev-parse', 'HEAD'))
+    origin = bare_origin(tmp_path / 'origin.git')
     author = tmp_path / 'author'
     subprocess.run(['git', 'clone', '-q', str(origin), str(author)], check=True)
     return tmp_path, origin, author
@@ -72,24 +59,6 @@ case "$1 $2" in
   *) exit 0 ;;
 esac
 """
-
-
-@pytest.fixture
-def msdl():
-    """A symbol server that has nothing: keeps release_notes off the network."""
-    class H(http.server.BaseHTTPRequestHandler):
-        def _reply(self):
-            self.send_response(404)
-            self.end_headers()
-        do_HEAD = do_GET = _reply
-
-        def log_message(self, *a):
-            pass
-
-    srv = http.server.HTTPServer(('127.0.0.1', 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield f'http://127.0.0.1:{srv.server_port}'
-    srv.shutdown()
 
 
 def run_release(tmp_path, origin, pr, extra_env=None, args=('--pr', '7'), version='9.9.9', stdin='no\n'):
@@ -250,14 +219,6 @@ def test_refuses_unticked_checklist(setup):
 
 # --- release.sh --auto -------------------------------------------------------
 
-SRC = 'src/taskbar-autohide-any-edge.wh.cpp'
-
-
-def next_minor(author):
-    v = re.search(r'(?m)^// @version\s+(\d+)\.(\d+)\.\d+$', (author / SRC).read_text())
-    return f'{v[1]}.{int(v[2]) + 1}.0'
-
-
 def watcher_pr(repo, signed=True, message=None):
     """A PR shaped like the watcher's: one entry applied, one commit."""
     apply_entry(str(repo / SRC), str(repo / 'README.md'), FAKE, '10.0.26100.9999', '10.0.26100.9807')
@@ -269,7 +230,7 @@ def watcher_pr(repo, signed=True, message=None):
 
 
 def auto(tmp, origin, author, build=watcher_pr, sha=None, **kw):
-    version = next_minor(author)
+    version = next_minor(mod_version((author / SRC).read_text()))
     head = open_pr(author, build)
     pr = pr_json(head, **kw)
     return version, head, pr, ['--pr', '7', '--auto', '--sha', sha or head]

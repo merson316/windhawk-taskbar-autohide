@@ -1,25 +1,17 @@
 import os
 import re
-import shutil
 import subprocess
 import sys
 
 import pytest
 
-from matcher.apply import apply_entry
+from matcher.apply import README, apply_entry
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'tools'))
 from check_build_pr import problems  # noqa: E402
-from conftest import FAKE  # noqa: E402
+from conftest import FAKE, REPO, SRC, git  # noqa: E402
 
-REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-SRC, README = 'src/taskbar-autohide-any-edge.wh.cpp', 'README.md'
 FAKE2 = FAKE.replace('9999', '9998').replace('0x11111111', '0x22222222')
-
-
-def git(repo, *args, signed=True):
-    pre = [] if signed else ['-c', 'commit.gpgsign=false']
-    return subprocess.run(['git', '-C', repo, *pre, *args], check=True, capture_output=True, text=True).stdout.strip()
 
 
 def key():

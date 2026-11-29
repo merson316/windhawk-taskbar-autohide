@@ -12,13 +12,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from matcher import row_values
-from matcher.apply import apply_entry, known_builds  # noqa: E402
-
-SRC = 'src/taskbar-autohide-any-edge.wh.cpp'
-README = 'README.md'
-_VERSION = re.compile(r'(?m)^// @version\s+(\S+)$')
-
+from matcher import format_row  # noqa: E402
+from matcher.apply import README, SRC, apply_entry, mod_version, next_minor, parse_known_builds  # noqa: E402
 
 _NOCOLOR = ['--no-color', '--no-ext-diff']
 
@@ -71,13 +66,6 @@ def _signature_problems(repo, base, head, signing_key):
     return bad
 
 
-def _builds(repo, rev):
-    with tempfile.NamedTemporaryFile('w', suffix='.wh.cpp') as f:
-        f.write(_show(repo, rev, SRC))
-        f.flush()
-        return known_builds(f.name)
-
-
 def _readme_changes(repo, base, head):
     """(added lines, removed lines) of README.md, without the diff headers."""
     added, removed, in_hunk = [], [], False
@@ -92,25 +80,24 @@ def _readme_changes(repo, base, head):
 
 
 def _canonical_entry(b):
-    """The entry as matcher.match.format_entry writes it, rebuilt from parsed
-    fields only, so nothing else on the entry's lines is ever trusted."""
+    """The entry as matcher.match.format_entry writes it (both use
+    format_row), rebuilt from parsed fields only, so nothing else on the
+    entry's lines is ever trusted."""
     k = b['pdb_key']
-    d4 = ', '.join(f'0x{int(k[i:i + 2], 16):02X}' for i in range(16, 32, 2))
-    values = row_values(b)
-    return (f'    {{L"{b["version"]}",\n'
-            f'     {{0x{int(k[:8], 16):08X}, 0x{int(k[8:12], 16):04X}, 0x{int(k[12:16], 16):04X}, {{{d4}}}}},\n'
-            f'     {int(k[32:], 16)}, {values}}},\n')
+    guid = (int(k[:8], 16), int(k[8:12], 16), int(k[12:16], 16), bytes.fromhex(k[16:32]))
+    return format_row(b['version'], guid, int(k[32:], 16), b)
 
 
-def _beyond_entry(repo, base, head, entry_dict, ref):
-    """True if head differs from base + exactly this entry as apply_entry writes it."""
+def _beyond_entry(repo, base, head, entry_dict, ref, src_base, src_head):
+    """True if head differs from base + exactly this entry as apply_entry
+    writes it. src_base and src_head are the mod's source at each."""
     with tempfile.TemporaryDirectory() as tmp:
         src, readme = os.path.join(tmp, 'mod.wh.cpp'), os.path.join(tmp, 'README.md')
-        for path, name in ((src, SRC), (readme, README)):
+        for path, text in ((src, src_base), (readme, _show(repo, base, README))):
             with open(path, 'w') as f:
-                f.write(_show(repo, base, name))
+                f.write(text)
         apply_entry(src, readme, _canonical_entry(entry_dict), entry_dict['version'], ref)
-        return (open(src).read() != _show(repo, head, SRC)
+        return (open(src).read() != src_head
                 or open(readme).read() != _show(repo, head, README))
 
 
@@ -123,7 +110,10 @@ def problems(repo, base, head, signing_key):
         out.append(f'changes files other than src/ and README.md: {", ".join(names)}')
 
     try:
-        old, new = _builds(repo, base), _builds(repo, head)
+        src_base = _show(repo, base, SRC)
+        old = parse_known_builds(src_base)
+        src_head = _show(repo, head, SRC)
+        new = parse_known_builds(src_head)
     except (subprocess.CalledProcessError, ValueError) as e:
         return out + [f'cannot read kKnownBuilds: {e}']
     old_by = {b['version']: b for b in old}
@@ -141,14 +131,13 @@ def problems(repo, base, head, signing_key):
     elif len(new) - len(old) != len(added) or len(added) != 1:
         out.append(f'adds {len(new) - len(old)} builds, expected 1')
 
-    m_old, m_new = (_VERSION.search(_show(repo, r, SRC)) for r in (base, head))
+    v_old, v_new = mod_version(src_base), mod_version(src_head)
     try:
-        major, minor, _ = m_old[1].split('.')
-        want = f'{major}.{int(minor) + 1}.0'
-    except (TypeError, ValueError):
+        want = next_minor(v_old)
+    except (AttributeError, ValueError):
         want = None
-    if not m_new or not want or m_new[1] != want:
-        out.append(f'version {m_new[1] if m_new else None} is not the next minor {want} after {m_old[1] if m_old else None}')
+    if not v_new or not want or v_new != want:
+        out.append(f'version {v_new} is not the next minor {want} after {v_old}')
 
     plus, minus = _readme_changes(repo, base, head)
     if len(added) == 1:
@@ -164,7 +153,7 @@ def problems(repo, base, head, signing_key):
         try:
             if not row or row[1] != added[0]['version']:
                 raise ValueError('no reference version')
-            if _beyond_entry(repo, base, head, added[0], row[2]):
+            if _beyond_entry(repo, base, head, added[0], row[2], src_base, src_head):
                 out.append(BEYOND)
         except (ValueError, StopIteration, subprocess.CalledProcessError):
             out.append(BEYOND)

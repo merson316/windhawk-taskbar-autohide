@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from test_mod_guard import SRC, compile_harness
+from windhawk_compiler import SRC, compile_harness
 
 HARNESS = r'''
 #include <windows.h>
@@ -49,6 +49,16 @@ int main(int argc, char** argv) {
         printf("%%d\n", DisplayBeyond(own, (UINT)a[4], others, count) ? 1 : 0);
         return 0;
     }
+    if (!strcmp(cmd, "facing")) {   // own(4) others(4 each) -> mask
+        RECT own{(LONG)a[0], (LONG)a[1], (LONG)a[2], (LONG)a[3]};
+        RECT others[8];
+        int count = 0;
+        for (int i = 4; i + 3 < n && count < 8; i += 4) {
+            others[count++] = {(LONG)a[i], (LONG)a[i + 1], (LONG)a[i + 2], (LONG)a[i + 3]};
+        }
+        printf("%%ld\n", FacingMask(own, others, count));
+        return 0;
+    }
     if (!strcmp(cmd, "near")) {   // own(4) edge thickness others(4 each)
         RECT own{(LONG)a[0], (LONG)a[1], (LONG)a[2], (LONG)a[3]};
         RECT others[8];
@@ -64,6 +74,21 @@ int main(int argc, char** argv) {
                                   a[5] != 0, (int)a[6]);
         printf("%%d %%d %%ld %%ld %%ld %%ld %%d %%d %%d\n", p.x, p.y, p.region.left, p.region.top,
                p.region.right, p.region.bottom, p.clipped ? 1 : 0, p.contentDx, p.contentDy);
+        return 0;
+    }
+    if (!strcmp(cmd, "thickness")) {   // width height edge
+        printf("%%d\n", Thickness({(LONG)a[0], (LONG)a[1]}, (UINT)a[2]));
+        return 0;
+    }
+    if (!strcmp(cmd, "offset")) {   // display(4) bar(4) -> dx dy hiddenPx
+        POINT d = HiddenOffset({(LONG)a[0], (LONG)a[1], (LONG)a[2], (LONG)a[3]},
+                               {(LONG)a[4], (LONG)a[5], (LONG)a[6], (LONG)a[7]});
+        printf("%%ld %%ld %%d\n", d.x, d.y, HiddenPx(d));
+        return 0;
+    }
+    if (!strcmp(cmd, "band")) {   // own(4) edge depth
+        RECT b = BandPast({(LONG)a[0], (LONG)a[1], (LONG)a[2], (LONG)a[3]}, (UINT)a[4], (int)a[5]);
+        printf("%%ld %%ld %%ld %%ld\n", b.left, b.top, b.right, b.bottom);
         return 0;
     }
     if (!strcmp(cmd, "strip")) {   // display(4) bar(4) edge widthPx dpi
@@ -214,6 +239,17 @@ def test_beyond(logic):
     assert b((0, 0, 1920, 1080), 3, (1920, 0, 3840, 1080), (0, 1080, 1920, 2160)) == 1
 
 
+def test_facing_mask_has_a_bit_for_each_edge_beyond_which_a_display_lies(logic):
+    def mask(own, *others):
+        return logic('facing', *own, *[v for o in others for v in o])[0]
+    assert mask(PRIMARY) == 0                                          # one display
+    assert mask(PRIMARY, UPPER) == 1 << 1                              # above: top
+    assert mask(UPPER, PRIMARY) == 1 << 3                              # below: bottom
+    assert mask((0, 0, 1920, 1080), (1920, 1000, 3840, 2080)) == 1 << 2   # partly facing counts
+    assert mask((0, 0, 1920, 1080), (1920, 1080, 3840, 2160)) == 0        # corners only
+    assert mask((0, 0, 1920, 1080), (-1920, 0, 0, 1080), (0, -1080, 1920, 0)) == (1 << 0) | (1 << 1)
+
+
 def test_hidden_window_near_another_display(logic):
     # Where a taskbar's window would lie once slid off its display, and
     # whether another display touches that place. Windows gives a window that
@@ -233,6 +269,27 @@ def test_hidden_window_near_another_display(logic):
     assert near(PRIMARY, 1, 60, level) == 1           # touching at a corner counts too
     assert near(PRIMARY, 1, 60, (3442, -418, 4880, 2142)) == 0   # a gap between them
     assert near(PRIMARY, 1, 60) == 0                  # one display
+
+
+def test_thickness_is_the_size_across_the_docked_edge(logic):
+    assert [logic('thickness', 60, 1080, edge)[0] for edge in range(4)] == [60, 1080, 60, 1080]
+
+
+def test_band_past_each_edge(logic):
+    own = (0, 0, 1920, 1080)
+    assert logic('band', *own, 0, 1) == [-1, 0, 0, 1080]
+    assert logic('band', *own, 1, 48) == [0, -48, 1920, 0]
+    assert logic('band', *own, 2, 60) == [1920, 0, 1980, 1080]
+    assert logic('band', *own, 3, 1) == [0, 1080, 1920, 1081]
+
+
+def test_hidden_offset_moves_a_window_back_onto_its_display(logic):
+    display = (0, 0, 1920, 1080)
+    assert logic('offset', *display, 0, 0, 1920, 48) == [0, 0, 0]          # shown
+    assert logic('offset', *display, 0, -46, 1920, 2) == [0, 46, 46]       # hidden off the top
+    assert logic('offset', *display, 0, 1078, 1920, 1126) == [0, -46, 46]  # off the bottom
+    assert logic('offset', *display, -58, 0, 2, 1080) == [58, 0, 58]       # off the left
+    assert logic('offset', *display, 1918, 0, 1978, 1080) == [-58, 0, 58]  # off the right
 
 
 def test_place_held_window_stays_and_its_content_slides(logic):

@@ -2,7 +2,7 @@
 // @id              taskbar-autohide-any-edge
 // @name            Taskbar auto-hide on any edge
 // @description     Makes "Automatically hide the taskbar" work on every edge and on every display
-// @version         2.1.0
+// @version         2.2.0
 // @author          merson316
 // @github          https://github.com/merson316
 // @include         explorer.exe
@@ -120,9 +120,11 @@ reason instead of failing silently. The taskbar is left alone in that state.
 - leaveFacingEdges: false
   $name: Leave edges facing another display alone
   $description: >-
-    An edge with a display beyond it has nowhere to hide into, so the mod keeps
-    such a taskbar's window where it is and slides its content out of it. Turn this on to leave such an edge alone instead, as it behaves
-    without this mod. The bottom edge is not affected.
+    An edge with a display beyond it, along all of the edge or only part of
+    it, has nowhere to hide into, so the mod keeps such a taskbar's window
+    where it is and slides its content out of it. Turn this on to leave such
+    an edge alone instead, as it behaves without this mod. The bottom edge is
+    not affected.
 
     Default: off.
 - hideFully: true
@@ -239,8 +241,6 @@ reason instead of failing silently. The taskbar is left alone in that state.
 
 #include <windhawk_utils.h>
 
-#include <initializer_list>
-
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <winhttp.h>
@@ -320,7 +320,7 @@ volatile LONG g_warned = 0;
 // ------------------------------------------------------------------ settings
 
 struct Settings {
-    bool skipAdjacentEdges = false;
+    bool leaveFacingEdges = false;
     bool hideFully = true;
     int frameRate = 90;
     int revealTolerance = 8;
@@ -346,63 +346,32 @@ int ClampDuration(int ms) {
     return ms;
 }
 
+// A whole-number setting, clamped into [lo, hi]. Out-of-range values are
+// clamped rather than discarded: silently turning an over-large value into "no
+// override" looks identical to the setting being ignored.
+int IntSetting(PCWSTR name, int lo, int hi) {
+    const int value = Wh_GetIntSetting(name);
+    return value < lo ? lo : value > hi ? hi : value;
+}
+
 void LoadSettings() {
     // Named skipAdjacentEdges, and on by default, until 2.0. The new name
     // means a value saved under the old one does not carry over: the mod can
     // now handle such an edge, and whoever had the old default should get the
     // new behaviour without having to find the setting.
-    g_settings.skipAdjacentEdges =
-        Wh_GetIntSetting(L"leaveFacingEdges") != 0;
+    g_settings.leaveFacingEdges = Wh_GetIntSetting(L"leaveFacingEdges") != 0;
     g_settings.hideFully = Wh_GetIntSetting(L"hideFully") != 0;
-
-    g_settings.frameRate = Wh_GetIntSetting(L"frameRate");
-    if (g_settings.frameRate < 30) {
-        g_settings.frameRate = 30;
-    } else if (g_settings.frameRate > 240) {
-        g_settings.frameRate = 240;
-    }
     g_settings.keepTaskbarOnTop = Wh_GetIntSetting(L"keepTaskbarOnTop") != 0;
-    g_settings.revealTolerance = Wh_GetIntSetting(L"revealTolerance");
-    if (g_settings.revealTolerance < 1) {
-        g_settings.revealTolerance = 1;
-    } else if (g_settings.revealTolerance > 64) {
-        g_settings.revealTolerance = 64;
-    }
 
-    // Clamp out-of-range values rather than discarding them: silently turning
-    // an over-large value into "no override" looks identical to the setting
-    // being ignored.
-    g_settings.notificationHoldMs = Wh_GetIntSetting(L"notificationHoldMs");
-    if (g_settings.notificationHoldMs < 0) {
-        g_settings.notificationHoldMs = 0;
-    } else if (g_settings.notificationHoldMs > 30000) {
-        g_settings.notificationHoldMs = 30000;
-    }
-
-    g_settings.revealDwellMs = Wh_GetIntSetting(L"revealDwellMs");
-    if (g_settings.revealDwellMs < 0) {
-        g_settings.revealDwellMs = 0;
-    } else if (g_settings.revealDwellMs > 2000) {
-        g_settings.revealDwellMs = 2000;
-    }
-
+    g_settings.frameRate = IntSetting(L"frameRate", 30, 240);
+    g_settings.revealTolerance = IntSetting(L"revealTolerance", 1, 64);
+    g_settings.notificationHoldMs = IntSetting(L"notificationHoldMs", 0, 30000);
+    g_settings.revealDwellMs = IntSetting(L"revealDwellMs", 0, 2000);
     g_settings.notificationBurstGapMs =
-        Wh_GetIntSetting(L"notificationBurstGapMs");
-    if (g_settings.notificationBurstGapMs < 0) {
-        g_settings.notificationBurstGapMs = 0;
-    } else if (g_settings.notificationBurstGapMs > 60000) {
-        g_settings.notificationBurstGapMs = 60000;
-    }
-
+        IntSetting(L"notificationBurstGapMs", 0, 60000);
     g_settings.hideDurationMs = ClampDuration(Wh_GetIntSetting(L"hideDurationMs"));
     g_settings.showDurationMs = ClampDuration(Wh_GetIntSetting(L"showDurationMs"));
-
-    g_settings.hideDelayMs = Wh_GetIntSetting(L"hideDelayMs");
-    if (g_settings.hideDelayMs < 0) {
-        g_settings.hideDelayMs = 0;
-    } else if (g_settings.hideDelayMs > 10000) {
-        g_settings.hideDelayMs = 10000;
-    }
+    g_settings.hideDelayMs = IntSetting(L"hideDelayMs", 0, 10000);
 }
 
 
@@ -556,16 +525,23 @@ int DiffWindows(const HWND* have, int nHave, const HWND* seen, int nSeen,
     return nAdd;
 }
 
+// The band `depth` pixels deep just past `edge` of `own`, as long as that
+// edge.
+RECT BandPast(const RECT& own, UINT edge, int depth) {
+    RECT band = own;
+    switch (edge) {
+        case ABE_LEFT:   band.right = own.left;  band.left = own.left - depth;     break;
+        case ABE_TOP:    band.bottom = own.top;  band.top = own.top - depth;       break;
+        case ABE_RIGHT:  band.left = own.right;  band.right = own.right + depth;   break;
+        default:         band.top = own.bottom;  band.bottom = own.bottom + depth; break;
+    }
+    return band;
+}
+
 // Whether another display touches the one-pixel band just past `edge` of
 // `own`. An edge that only partly faces another display counts.
 bool DisplayBeyond(const RECT& own, UINT edge, const RECT* others, int count) {
-    RECT band = own;
-    switch (edge) {
-        case ABE_LEFT:   band.right = own.left;  band.left = own.left - 1;     break;
-        case ABE_TOP:    band.bottom = own.top;  band.top = own.top - 1;       break;
-        case ABE_RIGHT:  band.left = own.right;  band.right = own.right + 1;   break;
-        default:         band.top = own.bottom;  band.bottom = own.bottom + 1; break;
-    }
+    const RECT band = BandPast(own, edge, 1);
     for (int i = 0; i < count; i++) {
         const RECT& o = others[i];
         if (o.left < band.right && band.left < o.right && o.top < band.bottom &&
@@ -574,6 +550,18 @@ bool DisplayBeyond(const RECT& own, UINT edge, const RECT* others, int count) {
         }
     }
     return false;
+}
+
+// DisplayBeyond for every edge of `own`, one bit for each (1 << ABE_LEFT and
+// so on).
+LONG FacingMask(const RECT& own, const RECT* others, int count) {
+    LONG mask = 0;
+    for (UINT edge = ABE_LEFT; edge <= ABE_BOTTOM; edge++) {
+        if (DisplayBeyond(own, edge, others, count)) {
+            mask |= 1L << edge;
+        }
+    }
+    return mask;
 }
 
 // Whether another display touches the place a taskbar's window would lie in
@@ -585,13 +573,7 @@ bool DisplayBeyond(const RECT& own, UINT edge, const RECT* others, int count) {
 // its display either.
 bool HiddenNearOther(const RECT& own, UINT edge, int thickness,
                      const RECT* others, int count) {
-    RECT place = own;
-    switch (edge) {
-        case ABE_LEFT:   place.right = own.left;  place.left = own.left - thickness;     break;
-        case ABE_TOP:    place.bottom = own.top;  place.top = own.top - thickness;       break;
-        case ABE_RIGHT:  place.left = own.right;  place.right = own.right + thickness;   break;
-        default:         place.top = own.bottom;  place.bottom = own.bottom + thickness; break;
-    }
+    const RECT place = BandPast(own, edge, thickness);
     for (int i = 0; i < count; i++) {
         const RECT& o = others[i];
         if (o.left <= place.right && place.left <= o.right &&
@@ -600,6 +582,33 @@ bool HiddenNearOther(const RECT& own, UINT edge, int thickness,
         }
     }
     return false;
+}
+
+// A taskbar's thickness: its size across the edge it is docked to.
+int Thickness(SIZE size, UINT edge) {
+    return edge == ABE_LEFT || edge == ABE_RIGHT ? size.cx : size.cy;
+}
+
+// How far `bar` must move to lie inside `display`, which the taskbar belongs
+// to (BarBelongsTo). That is how much of its thickness is hidden, and moving
+// it back gives the shown position. Such a window sticks out along one axis
+// at most, so one of the two is 0.
+POINT HiddenOffset(const RECT& display, const RECT& bar) {
+    const RECT& m = display;
+    return {bar.left < m.left     ? m.left - bar.left
+            : bar.right > m.right ? m.right - bar.right
+                                  : 0,
+            bar.top < m.top         ? m.top - bar.top
+            : bar.bottom > m.bottom ? m.bottom - bar.bottom
+                                    : 0};
+}
+
+// The number of hidden pixels a HiddenOffset stands for: the horizontal
+// offset when there is one, else the vertical one. A rect a pixel off on both
+// axes, as during a resolution change, counts only the first.
+int HiddenPx(POINT offset) {
+    return offset.x ? (offset.x < 0 ? -offset.x : offset.x)
+                    : (offset.y < 0 ? -offset.y : offset.y);
 }
 
 struct BarPlacement {
@@ -624,8 +633,7 @@ struct BarPlacement {
 // window's area does not take the pointer.
 BarPlacement PlaceBar(POINT shown, SIZE size, UINT edge, bool held,
                       int hiddenPx) {
-    const bool vertical = edge == ABE_LEFT || edge == ABE_RIGHT;
-    const int thickness = vertical ? size.cx : size.cy;
+    const int thickness = Thickness(size, edge);
     if (hiddenPx < 0) hiddenPx = 0;
     if (hiddenPx > thickness) hiddenPx = thickness;
     const int visible = thickness - hiddenPx;
@@ -729,62 +737,25 @@ int StepsPerSecond(int displayHz, int capFps) {
 
 extern HWND g_trayWnd;   // defined with the taskbar state below
 
-// True when another display sits immediately beyond this edge of the taskbar's
-// own monitor. Such an edge has nowhere to hide into -- the hidden position is
-// occupied screen space on the neighbour -- so the mod leaves it alone.
-bool DisplayBeyondEdge(UINT edge) {
-    if (!g_trayWnd) {
-        return false;
-    }
-
-    HMONITOR own = MonitorFromWindow(g_trayWnd, MONITOR_DEFAULTTONULL);
-    MONITORINFO mi{sizeof(mi)};
-    if (!own || !GetMonitorInfoW(own, &mi)) {
-        return false;
-    }
-
-    const RECT& m = mi.rcMonitor;
-    POINT probe{};
-    switch (edge) {
-        case ABE_LEFT:  probe = {m.left - 1, (m.top + m.bottom) / 2}; break;
-        case ABE_RIGHT: probe = {m.right, (m.top + m.bottom) / 2};    break;
-        case ABE_TOP:   probe = {(m.left + m.right) / 2, m.top - 1};  break;
-        default:        return false;
-    }
-
-    HMONITOR there = MonitorFromPoint(probe, MONITOR_DEFAULTTONULL);
-    return there && there != own;
-}
-
-// EdgeEnabled sits in the hook path, which runs far too often to query the
-// display layout on every call. A second of staleness is harmless: the answer
-// changes only when monitors are rearranged.
-volatile LONG g_facingEdge = -1;
-volatile LONG g_facingResult = 0;
-volatile LONG g_facingTick = 0;
-
-bool EdgeFacesDisplay(UINT edge) {
-    const LONG now = (LONG)GetTickCount64();
-    const ULONG since =
-        (ULONG)(now - InterlockedCompareExchange(&g_facingTick, 0, 0));
-    if (InterlockedCompareExchange(&g_facingEdge, -1, -1) != (LONG)edge ||
-        since > 1000) {
-        const LONG r = DisplayBeyondEdge(edge) ? 1 : 0;
-        InterlockedExchange(&g_facingResult, r);
-        InterlockedExchange(&g_facingTick, now);
-        InterlockedExchange(&g_facingEdge, (LONG)edge);
-        return r != 0;
-    }
-
-    return InterlockedCompareExchange(&g_facingResult, 0, 0) != 0;
-}
+// Which edges of the primary taskbar's display another display lies beyond,
+// even along part of the edge: a FacingMask. Such an edge has nowhere to hide
+// into -- the hidden position is occupied screen space on the neighbour. The
+// mod holds such a taskbar on its own display, unless "Leave edges facing
+// another display alone" is on, which is what this answers for. EdgeEnabled
+// sits in the hook path, which runs far too often, and on more threads than
+// the taskbar's, to read the display layout itself: RefreshRecords writes this
+// from the facts it keeps on the taskbar's thread, and Wh_ModInit before the
+// first refresh, from the primary display (where the primary taskbar always
+// is).
+volatile LONG g_facingMask = 0;
 
 bool EdgeEnabled(UINT edge) {
     if (edge >= ABE_BOTTOM) {
         return false;   // bottom works natively
     }
 
-    return !(g_settings.skipAdjacentEdges && EdgeFacesDisplay(edge));
+    return !(g_settings.leaveFacingEdges &&
+             (InterlockedCompareExchange(&g_facingMask, 0, 0) >> edge & 1));
 }
 
 
@@ -859,6 +830,20 @@ bool g_offsetsVerified = false;
 // GetDockedRect.
 void* g_trayUI = nullptr;
 
+// A member of that instance at one of the offsets above. Callers check
+// g_trayUI and g_offsetsVerified first.
+UINT* TrayField(UINT offset) {
+    return (UINT*)((BYTE*)g_trayUI + offset);
+}
+
+UINT TrayEdge() {
+    return *TrayField(g_trayUiEdgeOffset);
+}
+
+UINT TrayFlags() {
+    return *TrayField(g_trayUiFlagsOffset);
+}
+
 HWND g_trayWnd = nullptr;
 bool g_subclassed = false;
 int g_leaveTicks = 0;
@@ -872,6 +857,13 @@ LONG64 g_lastKeptUp = 0;
 // Re-hiding immediately makes it flap, so hold it visible for a while after any
 // unhide the mod did not issue.
 volatile LONG64 g_holdVisibleUntil = 0;
+
+// Whether a window belongs to this explorer.exe.
+bool OwnedHere(HWND wnd) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(wnd, &pid);
+    return pid == GetCurrentProcessId();
+}
 
 // Windows 11 hosts Start, Search and the shell flyouts in their own processes,
 // so the taskbar is not the foreground window while any of them is open.
@@ -942,9 +934,7 @@ bool PointerOverShellSurface() {
         return false;
     }
 
-    DWORD pid = 0;
-    GetWindowThreadProcessId(top, &pid);
-    if (pid != GetCurrentProcessId()) {
+    if (!OwnedHere(top)) {
         return false;
     }
 
@@ -1004,8 +994,7 @@ void RevealSecondariesForFlash();
 // The last docked rect seen while shown, so unloading can put the taskbar back.
 RECT g_lastDockedRect{};
 
-// Set while Windows is unhiding, and while the watcher is calling in.
-thread_local bool g_inUnhide = false;
+// Set while the watcher is calling in.
 thread_local bool g_inWatcherCall = false;
 
 UINT CurrentStuckPlace(void* pThis) {
@@ -1075,26 +1064,35 @@ bool EdgeSettling(UINT edge) {
 
 // ------------------------------------------------------------ pointer helper
 
-RECT g_monitorRect{};
-ULONGLONG g_monitorRectAt = 0;
+// The primary taskbar's display as RefreshRecords last found it, for the
+// pointer tests, which run on threads other than the taskbar's. Empty when the
+// record has no display (none yet, or the layout is being read again).
+SRWLOCK g_primaryDisplayLock = SRWLOCK_INIT;
+RECT g_primaryDisplay{};
 
+// The display the primary taskbar belongs to. That is the record's display,
+// the one whose edge BarBelongsTo found the taskbar on. MonitorFromWindow is
+// only the fallback, for before there is one: on a taskbar hidden past an edge
+// with another display beyond it, it can name that neighbour.
 bool TrayMonitorRect(RECT* out) {
-    ULONGLONG now = GetTickCount64();
-    if (g_monitorRect.right == 0 || now - g_monitorRectAt > 2000) {
-        HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
-        if (!tray) {
-            return false;
-        }
-        MONITORINFO mi{};
-        mi.cbSize = sizeof(mi);
-        if (!GetMonitorInfoW(MonitorFromWindow(tray, MONITOR_DEFAULTTOPRIMARY),
-                             &mi)) {
-            return false;
-        }
-        g_monitorRect = mi.rcMonitor;
-        g_monitorRectAt = now;
+    AcquireSRWLockShared(&g_primaryDisplayLock);
+    *out = g_primaryDisplay;
+    ReleaseSRWLockShared(&g_primaryDisplayLock);
+    if (!IsRectEmpty(out)) {
+        return true;
     }
-    *out = g_monitorRect;
+
+    HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (!tray) {
+        return false;
+    }
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromWindow(tray, MONITOR_DEFAULTTOPRIMARY),
+                         &mi)) {
+        return false;
+    }
+    *out = mi.rcMonitor;
     return true;
 }
 
@@ -1173,7 +1171,7 @@ void LogStateOnce(UINT edge, UINT stored) {
 }
 
 void PublishAutoHideState(UINT edge, UINT stored) {
-    if (edge < ABE_BOTTOM && EdgeEnabled(edge) && !(stored & ABS_AUTOHIDE)) {
+    if (EdgeEnabled(edge) && !(stored & ABS_AUTOHIDE)) {
         // Keep the first moment it was seen off.
         InterlockedCompareExchange64(&g_autoHideOffSince,
                                      (LONG64)GetTickCount64(), 0);
@@ -1182,9 +1180,6 @@ void PublishAutoHideState(UINT edge, UINT stored) {
     }
 }
 
-
-// Returns the stored flags rather than the zero the original reports when the
-// taskbar is not docked to the bottom.
 // Set as the mod starts to unload. From then on Windows gets its own answer
 // about auto-hide, which off the bottom edge is "off", as it will once the
 // mod is gone. Without this, a secondary taskbar that Windows has just been
@@ -1194,6 +1189,8 @@ void PublishAutoHideState(UINT edge, UINT stored) {
 // out to be Windows reporting "off" for a while after Explorer starts.)
 volatile LONG g_unloading = 0;
 
+// Returns the stored flags rather than the zero the original reports when the
+// taskbar is not docked to the bottom.
 UINT WINAPI TrayUI_GetAutoHideFlags_Hook(void* pThis) {
     UINT ret = TrayUI_GetAutoHideFlags_Original(pThis);
     if (g_fatalReason || g_unloading || EdgeChangeInProgress() || !pThis ||
@@ -1215,7 +1212,7 @@ UINT WINAPI TrayUI_GetAutoHideFlags_Hook(void* pThis) {
     LogStateOnce(edge, stored);
     PublishAutoHideState(edge, stored);
 
-    if (edge >= ABE_BOTTOM || !EdgeEnabled(edge)) {
+    if (!EdgeEnabled(edge)) {
         return ret;
     }
 
@@ -1252,12 +1249,17 @@ void WINAPI TrayUI_Unhide_Hook(void* pThis, int flags, int request) {
         return;
     }
 
-    if (request == UNHIDE_REQUEST_STATE_CHANGED && edge < ABE_BOTTOM &&
-        EdgeEnabled(edge) && !g_inWatcherCall && !CursorAtRevealStrip(edge)) {
+    const bool enabled = EdgeEnabled(edge);
+    if (request == UNHIDE_REQUEST_STATE_CHANGED && enabled &&
+        !g_inWatcherCall && !CursorAtRevealStrip(edge)) {
         return;
     }
 
-    if (!g_inWatcherCall && g_settings.notificationHoldMs > 0) {
+    // Only a flashing button's request can open or repeat a burst; BurstDecide
+    // passes every other one without looking at it, so the pointer and the
+    // foreground are only asked for this one.
+    if (!g_inWatcherCall && g_settings.notificationHoldMs > 0 &&
+        request == UNHIDE_REQUEST_FLASH) {
         // A repeat is let through when the user is plainly asking: the
         // pointer is at the edge, or a shell surface is open in front. The
         // desktop or a File Explorer window having focus is not that, so this
@@ -1287,14 +1289,11 @@ void WINAPI TrayUI_Unhide_Hook(void* pThis, int flags, int request) {
     // passes through the watcher. Raise the taskbar now, while it is still
     // out of sight, so it does not come in behind a window and then jump in
     // front.
-    if (edge < ABE_BOTTOM && EdgeEnabled(edge)) {
+    if (enabled) {
         RaiseTaskbarIfDemoted();
     }
 
-    bool prev = g_inUnhide;
-    g_inUnhide = true;
     TrayUI_Unhide_Original(pThis, flags, request);
-    g_inUnhide = prev;
 }
 
 // ------------------------------------------------- notification auto-hide
@@ -1317,29 +1316,32 @@ bool AnyBurstOverridesVeto(LONG64 now);   // with the secondary bursts, below
 bool BottomHideDelayElapsed();
 
 int WINAPI CTaskListWnd_PermitAutoHide_Hook(void* pThis) {
+    if (g_fatalReason) {
+        return CTaskListWnd_PermitAutoHide_Original(pThis);
+    }
+
     // While Quick Settings is open the taskbar stays up, on every edge. On
     // the bottom edge Windows decides the hiding and, left alone, hides the
     // taskbar under an open panel once the pointer has left (measured on
     // 10.0.26100.10066 without the mod). Off the bottom edge the mod's own
     // watcher already holds it; this makes the bottom the same. Refusing here
     // is how Windows itself holds the taskbar for an open jump list.
-    if (!g_fatalReason && QuickSettingsOpen()) {
+    if (QuickSettingsOpen()) {
         return FALSE;
     }
 
     // The hide delay, on the bottom edge. Off it the mod decides when a
     // taskbar hides and waits there; here Windows decides, and asks this
     // first, so the wait is a refusal until the delay has passed.
-    if (!g_fatalReason && !BottomHideDelayElapsed()) {
+    if (!BottomHideDelayElapsed()) {
         return FALSE;
     }
 
     // Otherwise permit only for a flashing button whose hold is over.
     // Windows' other reasons to refuse (an open jump list or task-list
     // flyout) stand.
-    if (!g_fatalReason && g_settings.notificationHoldMs > 0 &&
-        AnyBurstOverridesVeto((LONG64)GetTickCount64()) &&
-        !QuickSettingsOpen()) {
+    if (g_settings.notificationHoldMs > 0 &&
+        AnyBurstOverridesVeto((LONG64)GetTickCount64())) {
         return TRUE;
     }
     return CTaskListWnd_PermitAutoHide_Original(pThis);
@@ -1368,7 +1370,21 @@ int WINAPI CTaskListWnd_PermitAutoHide_Hook(void* pThis) {
 // duplicate positions. QueryPerformanceCounter is what makes a frame rate mean
 // anything.
 double g_qpcPeriodMs = 0.0;
-HANDLE g_slideTimer = nullptr;   // taskbar thread, inside SlideWindow
+// Windows' own slide (Sleep_Hook) and the mod's (SlideBarNow) each have a
+// timer. Both run inside SlideWindow, but nothing guarantees every taskbar's
+// SlideWindow runs on one thread, and an auto-reset timer shared between two
+// waits can lose its signal to the other and leave an INFINITE wait hanging.
+HANDLE g_slideTimer = nullptr;
+HANDLE g_barSlideTimer = nullptr;
+
+HANDLE CreateFrameTimer() {
+    HANDLE t = CreateWaitableTimerExW(nullptr, nullptr,
+                                      CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                      TIMER_MODIFY_STATE | SYNCHRONIZE);
+    return t ? t
+             : CreateWaitableTimerExW(nullptr, nullptr, 0,
+                                      TIMER_MODIFY_STATE | SYNCHRONIZE);
+}
 
 double NowMs() {
     // Without this the slide would never advance and the loop would spin until
@@ -1393,15 +1409,8 @@ void FrameTimerInit() {
     // requested 90 fps would silently cap near 64. A high-resolution timer is
     // not bound by it, and unlike timeBeginPeriod it costs the rest of the
     // process nothing.
-    for (HANDLE* h : {&g_slideTimer}) {
-        *h = CreateWaitableTimerExW(nullptr, nullptr,
-                                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                    TIMER_MODIFY_STATE | SYNCHRONIZE);
-        if (!*h) {
-            *h = CreateWaitableTimerExW(nullptr, nullptr, 0,
-                                        TIMER_MODIFY_STATE | SYNCHRONIZE);
-        }
-    }
+    g_slideTimer = CreateFrameTimer();
+    g_barSlideTimer = CreateFrameTimer();
 }
 
 // Declared before FrameWait so the fallback can reach the unhooked Sleep:
@@ -1596,6 +1605,33 @@ bool PrimaryBarHeld();
 void RevealPrimaryBar();
 void HidePrimaryBar(const RECT& docked, UINT edge);
 
+// Have Windows unhide the primary, with g_inWatcherCall marking whatever runs
+// meanwhile as the mod's own doing.
+void UnhideTray(int flags, int request) {
+    g_inWatcherCall = true;
+    TrayUI_Unhide_Original(g_trayUI, flags, request);
+    g_inWatcherCall = false;
+}
+
+// Counts the watch ticks: each g_watchMsg the tray's subclass handles.
+// Taskbar thread only.
+ULONG g_watchTick = 0;
+
+// Whether a shell surface keeps every taskbar up: the pointer over one of the
+// taskbar's flyouts, Start or Search in front, or Quick Settings open. The
+// primary's and the secondaries' watchers all ask within one tick, so it is
+// worked out once per tick, the first time it is asked.
+bool ShellKeepsTaskbarUp() {
+    static ULONG askedAt = 0;
+    static bool keeps = false;
+    if (askedAt != g_watchTick) {
+        askedAt = g_watchTick;
+        keeps = PointerOverShellSurface() || ShellSurfaceInForeground() ||
+                QuickSettingsOpen();
+    }
+    return keeps;
+}
+
 void WatcherTick() {
     // No pointer yet: nothing has run GetDockedRect and no state change has run
     // GetAutoHideFlags. Force a recompute rather than waiting for the user to
@@ -1616,15 +1652,15 @@ void WatcherTick() {
         return;
     }
 
-    UINT edge = *(UINT*)((BYTE*)g_trayUI + g_trayUiEdgeOffset);
-    UINT stored = *(UINT*)((BYTE*)g_trayUI + g_trayUiFlagsOffset);
+    UINT edge = TrayEdge();
+    UINT stored = TrayFlags();
     PublishAutoHideState(edge, stored);
 
     if (EdgeSettling(edge)) {
         return;   // just moved to this edge: let Windows finish first
     }
 
-    if (edge >= ABE_BOTTOM || !EdgeEnabled(edge)) {
+    if (!EdgeEnabled(edge)) {
         return;
     }
 
@@ -1637,7 +1673,8 @@ void WatcherTick() {
     if (stored & ABS_ALWAYSONTOP) {
         // Hidden. Reveal once the pointer reaches the trigger strip; Unhide
         // performs the slide itself.
-        if (!CursorAtRevealStrip(edge) && !CursorOverTaskbar(g_trayUI)) {
+        const bool overTaskbar = CursorOverTaskbar(g_trayUI);
+        if (!overTaskbar && !CursorAtRevealStrip(edge)) {
             g_dwellStart = 0;
             g_leaveTicks = 0;
             return;
@@ -1652,7 +1689,7 @@ void WatcherTick() {
         const int dwellMs = PrimaryBarHeld()
                                 ? HeldDwellMs(g_settings.revealDwellMs)
                                 : g_settings.revealDwellMs;
-        if (dwellMs > 0 && !CursorOverTaskbar(g_trayUI)) {
+        if (dwellMs > 0 && !overTaskbar) {
             const ULONGLONG now = GetTickCount64();
             if (g_dwellStart == 0) {
                 g_dwellStart = now;
@@ -1668,16 +1705,15 @@ void WatcherTick() {
         // covers the edge and then jumps in front.
         RaiseTaskbarIfDemoted();
 
-        g_inWatcherCall = true;
-        TrayUI_Unhide_Original(g_trayUI, 2, 1);
-        g_inWatcherCall = false;
+        UnhideTray(2, 1);
         g_leaveTicks = 0;
         g_lastKeptUp = (LONG64)GetTickCount64();
         return;
     }
 
-    // Shown. Stay up while the pointer is over the taskbar, or while Start,
-    // Search or a shell flyout is open.
+    // Shown. Stay up while the pointer is over the taskbar, while Start,
+    // Search or a shell flyout is open, or while Windows asked for it to be
+    // visible.
     RECT docked{};
     TrayUI_GetDockedRect_Original(g_trayUI, &docked, 0);
 
@@ -1694,17 +1730,11 @@ void WatcherTick() {
 
     const LONG64 tick = (LONG64)GetTickCount64();
 
-    if (PtInRect(&docked, pt) || PointerOverShellSurface() ||
-        ShellSurfaceInForeground() || QuickSettingsOpen()) {
+    if (PtInRect(&docked, pt) || ShellKeepsTaskbarUp() ||
+        tick < InterlockedCompareExchange64(&g_holdVisibleUntil, 0, 0)) {
         g_leaveTicks = 0;
         g_lastKeptUp = tick;
         return;
-    }
-
-    if (tick < InterlockedCompareExchange64(&g_holdVisibleUntil, 0, 0)) {
-        g_leaveTicks = 0;
-        g_lastKeptUp = tick;
-        return;   // Windows asked for it to be visible
     }
 
     if (!HideDelayElapsed(tick, g_lastKeptUp, g_settings.hideDelayMs)) {
@@ -1813,6 +1843,40 @@ TaskbarRec* RecFor(HWND hwnd) {
     return nullptr;
 }
 
+TaskbarRec* PrimaryRec() {
+    return g_trayWnd ? RecFor(g_trayWnd) : nullptr;
+}
+
+// The window's rect when fully shown.
+RECT ShownRect(const TaskbarRec* rec) {
+    return {rec->shown.x, rec->shown.y, rec->shown.x + rec->size.cx,
+            rec->shown.y + rec->size.cy};
+}
+
+// Take the mod's region off the window, if it has one.
+void ClearRegion(TaskbarRec* rec) {
+    if (rec->clipped) {
+        SetWindowRgn(rec->hwnd, nullptr, TRUE);
+        rec->clipped = false;
+    }
+}
+
+// Forget any reveal from the strip in progress.
+void ResetReveal(TaskbarRec* rec) {
+    rec->dwellStart = 0;
+    rec->revealSent = 0;
+    rec->revealStage = 0;
+}
+
+// Treat the region and the content's place as unknown, so the next placement
+// sets or removes each.
+void ForgetApplied(TaskbarRec* rec) {
+    rec->clipped = true;
+    rec->region = {-1, -1, -1, -1};
+    rec->contentMoved = true;
+    rec->contentDx = rec->contentDy = -1;
+}
+
 bool AnyInPlace() {
     for (int i = 0; i < g_recCount; i++) {
         if (g_recs[i].inPlace) {
@@ -1859,7 +1923,7 @@ BOOL CALLBACK CollectDisplay(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
 // CSecondaryTray has a SetStuckPlace of its own, so Windows may not require it.
 UINT DockedEdge() {
     if (g_trayUI && g_offsetsVerified) {
-        return *(UINT*)((BYTE*)g_trayUI + g_trayUiEdgeOffset);
+        return TrayEdge();
     }
     APPBARDATA abd{sizeof(abd)};
     return SHAppBarMessage(ABM_GETTASKBARPOS, &abd) ? abd.uEdge : ABE_BOTTOM;
@@ -1870,6 +1934,19 @@ void MoveBarContent(TaskbarRec* rec, int dx, int dy);
 void StartBarAnimation(TaskbarRec* rec, int hiddenTarget);
 
 void UnhideThroughWindows(HWND secondary);
+
+// Stop holding a taskbar whose display the mod no longer knows: undo the
+// region and the content's slide, and forget the display, so its facts are
+// read again.
+void ForgetDisplay(TaskbarRec* rec) {
+    rec->animating = false;
+    ClearRegion(rec);
+    MoveBarContent(rec, 0, 0);
+    rec->placed = false;
+    rec->held = false;
+    rec->inPlace = false;
+    rec->display = {0, 0, 0, 0};
+}
 
 // Fill in what depends on the display layout. Returns false when no display
 // claims the window, which happens for a moment while the layout changes.
@@ -1894,16 +1971,7 @@ bool FillRecFacts(TaskbarRec* rec, const DisplayList& displays, UINT edge) {
                 DLog(L"taskbar %p at (%d,%d,%d,%d) is on no display's "
                        L"edge: letting go",
                        rec->hwnd, bar.left, bar.top, bar.right, bar.bottom);
-                rec->animating = false;
-                if (rec->clipped) {
-                    SetWindowRgn(rec->hwnd, nullptr, TRUE);
-                    rec->clipped = false;
-                }
-                MoveBarContent(rec, 0, 0);
-                rec->placed = false;
-                rec->held = false;
-                rec->inPlace = false;
-                rec->display = {0, 0, 0, 0};
+                ForgetDisplay(rec);
             }
             // No display claims it, and Windows moves a taskbar only when it
             // hides or shows it, which it will not do for one it believes is
@@ -1942,14 +2010,10 @@ bool FillRecFacts(TaskbarRec* rec, const DisplayList& displays, UINT edge) {
         const RECT& m = displays.rect[own];
         const int hz = displays.hz[own];
         const bool held = DisplayBeyond(m, edge, others, nOthers);
-        RECT now{};
-        GetWindowRect(rec->hwnd, &now);
-        const int thickness = (edge == ABE_LEFT || edge == ABE_RIGHT)
-                                  ? now.right - now.left
-                                  : now.bottom - now.top;
+        const SIZE size{bar.right - bar.left, bar.bottom - bar.top};
         const bool inPlace =
             held || (edge == ABE_BOTTOM && g_settings.hideFully) ||
-            HiddenNearOther(m, edge, thickness, others, nOthers);
+            HiddenNearOther(m, edge, Thickness(size, edge), others, nOthers);
         const bool changed = !EqualRect(&rec->display, &m) ||
                              rec->displayHz != hz || rec->edge != edge ||
                              rec->held != held || rec->inPlace != inPlace;
@@ -1967,19 +2031,11 @@ bool FillRecFacts(TaskbarRec* rec, const DisplayList& displays, UINT edge) {
         rec->held = held;
         rec->inPlace = inPlace;
         if (!rec->placed) {
-            // How far the window is from sitting inside its display: that
-            // much of its thickness is hidden, and moving it back gives the
-            // shown position.
-            const int dx = bar.left < m.left     ? m.left - bar.left
-                           : bar.right > m.right ? m.right - bar.right
-                                                 : 0;
-            const int dy = bar.top < m.top         ? m.top - bar.top
-                           : bar.bottom > m.bottom ? m.bottom - bar.bottom
-                                                   : 0;
-            rec->shown = {bar.left + dx, bar.top + dy};
-            rec->size = {bar.right - bar.left, bar.bottom - bar.top};
-            rec->hiddenAsked = rec->hiddenNow =
-                dx ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+            // How far the window is from sitting inside its display.
+            const POINT off = HiddenOffset(m, bar);
+            rec->shown = {bar.left + off.x, bar.top + off.y};
+            rec->size = size;
+            rec->hiddenAsked = rec->hiddenNow = HiddenPx(off);
         }
 
         if (changed) {
@@ -2031,10 +2087,7 @@ volatile LONG g_barStop = 0;
 // taskbar that is not held from its sliver, so the sliver stays. A held
 // taskbar hides completely on every edge.
 int HiddenTargetFor(const TaskbarRec* rec) {
-    const int thickness = (rec->edge == ABE_LEFT || rec->edge == ABE_RIGHT)
-                              ? rec->size.cx
-                              : rec->size.cy;
-    return HiddenTarget(thickness,
+    return HiddenTarget(Thickness(rec->size, rec->edge),
                         g_settings.hideFully && rec->edge < ABE_BOTTOM,
                         rec->inPlace);
 }
@@ -2069,8 +2122,6 @@ bool ModDriven(const TaskbarRec* rec) {
     return !rec->primary && rec->edge < ABE_BOTTOM;
 }
 
-void StartBarAnimation(TaskbarRec* rec, int hiddenTarget);
-
 void RevealModBar(TaskbarRec* rec) {
     rec->lastKeptUp = (LONG64)GetTickCount64();
     rec->leaveTicks = 0;
@@ -2103,11 +2154,15 @@ void HideModBar(TaskbarRec* rec) {
 
 // The child window that draws a taskbar: its XAML content. Moving it inside the
 // taskbar's window is how a held taskbar slides.
+HWND FindBarContent(HWND bar) {
+    return FindWindowExW(bar, nullptr,
+                         L"Windows.UI.Composition.DesktopWindowContentBridge",
+                         nullptr);
+}
+
 HWND BarContent(TaskbarRec* rec) {
     if (!rec->content || !IsWindow(rec->content)) {
-        rec->content = FindWindowExW(
-            rec->hwnd, nullptr,
-            L"Windows.UI.Composition.DesktopWindowContentBridge", nullptr);
+        rec->content = FindBarContent(rec->hwnd);
     }
     return rec->content;
 }
@@ -2162,10 +2217,7 @@ void ApplyPlacement(TaskbarRec* rec, int hiddenPx) {
 
     rec->ownRegion = true;
     if (!p.clipped) {
-        if (rec->clipped) {
-            SetWindowRgn(rec->hwnd, nullptr, TRUE);
-            rec->clipped = false;
-        }
+        ClearRegion(rec);
     } else if (!rec->clipped || !EqualRect(&rec->region, &p.region)) {
         // The system owns the region once SetWindowRgn has taken it.
         HRGN rgn = CreateRectRgnIndirect(&p.region);
@@ -2188,9 +2240,7 @@ void ReleaseBar(TaskbarRec* rec, bool shown) {
         rec->hiddenAsked = 0;
     }
     rec->animating = false;
-    rec->dwellStart = 0;
-    rec->revealSent = 0;
-    rec->revealStage = 0;
+    ResetReveal(rec);
     MoveBarContent(rec, 0, 0);
     if (!rec->placed) {
         return;
@@ -2199,10 +2249,7 @@ void ReleaseBar(TaskbarRec* rec, bool shown) {
     // Not held: the position Windows itself uses for this many hidden pixels.
     const BarPlacement p = PlaceBar(rec->shown, rec->size, rec->edge, false,
                                     rec->hiddenAsked);
-    if (rec->clipped) {
-        SetWindowRgn(rec->hwnd, nullptr, TRUE);
-        rec->clipped = false;
-    }
+    ClearRegion(rec);
     RECT cur{};
     GetWindowRect(rec->hwnd, &cur);
     if (cur.left != p.x || cur.top != p.y) {
@@ -2223,12 +2270,12 @@ void ReleaseAllBars() {
 }
 
 bool PrimaryBarReady() {
-    TaskbarRec* rec = g_trayWnd ? RecFor(g_trayWnd) : nullptr;
+    TaskbarRec* rec = PrimaryRec();
     return rec && !IsRectEmpty(&rec->display) && BarsHandled();
 }
 
 void RevealPrimaryBar() {
-    TaskbarRec* rec = g_trayWnd ? RecFor(g_trayWnd) : nullptr;
+    TaskbarRec* rec = PrimaryRec();
     if (rec && rec->placed && rec->hiddenAsked > 0 && BarsHandled()) {
         rec->hiddenAsked = 0;
         StartBarAnimation(rec, 0);
@@ -2236,13 +2283,13 @@ void RevealPrimaryBar() {
 }
 
 bool PrimaryBarHeld() {
-    TaskbarRec* rec = g_trayWnd ? RecFor(g_trayWnd) : nullptr;
+    TaskbarRec* rec = PrimaryRec();
     return rec && rec->held;
 }
 
 // Start the primary's hide off the bottom edge, from where it is docked.
 void HidePrimaryBar(const RECT& docked, UINT edge) {
-    TaskbarRec* rec = RecFor(g_trayWnd);
+    TaskbarRec* rec = PrimaryRec();
     if (!rec) {
         return;
     }
@@ -2376,9 +2423,7 @@ void SlideBarNow(TaskbarRec* rec, int hiddenTarget) {
         return;
     }
     StartBarAnimation(rec, hiddenTarget);
-    HANDLE timer = CreateWaitableTimerExW(
-        nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
-        TIMER_ALL_ACCESS);
+    HANDLE timer = g_barSlideTimer;
     const double giveUp = NowMs() + rec->durationMs + 500;
     while (rec->animating && NowMs() < giveUp) {
         const LRESULT waitUs = TickBars();
@@ -2392,9 +2437,6 @@ void SlideBarNow(TaskbarRec* rec, int hiddenTarget) {
         } else {
             Sleep(1);
         }
-    }
-    if (timer) {
-        CloseHandle(timer);
     }
     if (rec->animating) {
         ApplyPlacement(rec, hiddenTarget);
@@ -2490,28 +2532,13 @@ void BarPosChanging(TaskbarRec* rec, WINDOWPOS* wp, int reqX, int reqY,
         DLog(L"taskbar %p asked to (%d,%d,%d,%d), off the display it was "
                L"on: letting go until the layout is read again",
                rec->hwnd, asked.left, asked.top, asked.right, asked.bottom);
-        rec->animating = false;
-        if (rec->clipped) {
-            SetWindowRgn(rec->hwnd, nullptr, TRUE);
-            rec->clipped = false;
-        }
-        MoveBarContent(rec, 0, 0);
-        rec->placed = false;
-        rec->held = false;
-        rec->inPlace = false;
-        rec->display = {0, 0, 0, 0};
-        rec->dwellStart = rec->revealSent = 0;
-        rec->revealStage = 0;
+        ForgetDisplay(rec);
+        ResetReveal(rec);
         InterlockedExchange(&g_recsStale, 1);
         return;
     }
-    const int dx = asked.left < m.left     ? m.left - asked.left
-                   : asked.right > m.right ? m.right - asked.right
-                                           : 0;
-    const int dy = asked.top < m.top         ? m.top - asked.top
-                   : asked.bottom > m.bottom ? m.bottom - asked.bottom
-                                             : 0;
-    const int off = dx ? (dx < 0 ? -dx : dx) : (dy < 0 ? -dy : dy);
+    const POINT shift = HiddenOffset(m, asked);
+    const int off = HiddenPx(shift);
     if (off != rec->lastAskedOff) {
         DLog(L"taskbar %p: Windows asks (%d,%d,%d,%d), %d px hidden (was "
                L"%d), flags %#x%s",
@@ -2521,7 +2548,7 @@ void BarPosChanging(TaskbarRec* rec, WINDOWPOS* wp, int reqX, int reqY,
         rec->lastAskedOff = off;
     }
 
-    rec->shown = {asked.left + dx, asked.top + dy};
+    rec->shown = {asked.left + shift.x, asked.top + shift.y};
     rec->size = {w, h};
 
     // Windows says only "shown" or "hidden"; how much to hide is the mod's
@@ -2530,9 +2557,7 @@ void BarPosChanging(TaskbarRec* rec, WINDOWPOS* wp, int reqX, int reqY,
                                       : off == 0 ? 0 : HiddenTargetFor(rec);
     if (target != rec->hiddenAsked || !rec->placed) {
         rec->hiddenAsked = target;
-        rec->dwellStart = 0;
-        rec->revealSent = 0;
-        rec->revealStage = 0;
+        ResetReveal(rec);
         StartBarAnimation(rec, target);
     }
 
@@ -2601,8 +2626,7 @@ void WatchSecondaries() {
     if (!BarsHandled() || !g_trayUI || !g_offsetsVerified) {
         return;
     }
-    const bool autoHide =
-        (*(UINT*)((BYTE*)g_trayUI + g_trayUiFlagsOffset) & ABS_AUTOHIDE) != 0;
+    const bool autoHide = (TrayFlags() & ABS_AUTOHIDE) != 0;
     POINT pt{};
     if (!GetCursorPos(&pt)) {
         return;
@@ -2614,8 +2638,7 @@ void WatchSecondaries() {
         if (!ModDriven(rec) || IsRectEmpty(&rec->display)) {
             continue;
         }
-        const RECT bar{rec->shown.x, rec->shown.y, rec->shown.x + rec->size.cx,
-                       rec->shown.y + rec->size.cy};
+        const RECT bar = ShownRect(rec);
 
         if (!autoHide) {
             if (rec->hiddenAsked > 0) {
@@ -2653,8 +2676,7 @@ void WatchSecondaries() {
             continue;
         }
 
-        if (PtInRect(&bar, pt) || PointerOverShellSurface() ||
-            ShellSurfaceInForeground() || QuickSettingsOpen() ||
+        if (PtInRect(&bar, pt) || ShellKeepsTaskbarUp() ||
             now < InterlockedCompareExchange64(&g_holdVisibleUntil, 0, 0)) {
             rec->leaveTicks = 0;
             rec->lastKeptUp = now;
@@ -2683,8 +2705,6 @@ void RevealModSecondaries() {
         }
     }
 }
-
-void UnhideThroughWindows(HWND secondary);
 
 // A flashing button has just brought the primary taskbar up. Off the bottom
 // edge the mod shows and hides the secondary taskbars itself, and it hears of
@@ -2722,14 +2742,12 @@ void WatchBottomKeepUps() {
         return;
     }
     const LONG64 now = (LONG64)GetTickCount64();
-    if (PointerOverShellSurface() || ShellSurfaceInForeground() ||
-        QuickSettingsOpen()) {
+    if (ShellKeepsTaskbarUp()) {
         g_bottomSurfaceUp = now;
     }
     for (int i = 0; i < g_recCount; i++) {
         TaskbarRec* rec = &g_recs[i];
-        const RECT bar{rec->shown.x, rec->shown.y, rec->shown.x + rec->size.cx,
-                       rec->shown.y + rec->size.cy};
+        const RECT bar = ShownRect(rec);
         if (!IsRectEmpty(&rec->display) && rec->hiddenAsked == 0 &&
             PtInRect(&bar, pt)) {
             rec->lastKeptUp = now;
@@ -2747,8 +2765,7 @@ bool BottomHideDelayElapsed() {
     LONG64 last = g_bottomSurfaceUp;
     for (int i = 0; i < g_recCount; i++) {
         const TaskbarRec* rec = &g_recs[i];
-        const RECT bar{rec->shown.x, rec->shown.y, rec->shown.x + rec->size.cx,
-                       rec->shown.y + rec->size.cy};
+        const RECT bar = ShownRect(rec);
         if (!PtInRect(&bar, pt) && rec->lastKeptUp > last) {
             last = rec->lastKeptUp;
         }
@@ -2778,17 +2795,14 @@ void WatchHeldReveals() {
         if (rec->edge < ABE_BOTTOM || !rec->inPlace) {
             continue;
         }
-        const RECT bar{rec->shown.x, rec->shown.y, rec->shown.x + rec->size.cx,
-                       rec->shown.y + rec->size.cy};
+        const RECT bar = ShownRect(rec);
         const RECT strip =
             RevealStrip(rec->display, bar, rec->edge,
                         rec->held ? HeldStripPx(g_settings.revealTolerance)
                                   : g_settings.revealTolerance,
                         GetDpiForWindow(rec->hwnd));
         if (!PtInRect(&strip, pt)) {
-            rec->dwellStart = 0;
-            rec->revealSent = 0;
-            rec->revealStage = 0;
+            ResetReveal(rec);
             continue;
         }
         if (!rec->dwellStart) {
@@ -2867,8 +2881,7 @@ bool PointerAtSecondaryEdge() {
         if (rec.primary || IsRectEmpty(&rec.display)) {
             continue;
         }
-        const RECT bar{rec.shown.x, rec.shown.y, rec.shown.x + rec.size.cx,
-                       rec.shown.y + rec.size.cy};
+        const RECT bar = ShownRect(&rec);
         const RECT strip = RevealStrip(rec.display, bar, rec.edge,
                                        HeldStripPx(g_settings.revealTolerance),
                                        GetDpiForWindow(rec.hwnd));
@@ -2914,7 +2927,7 @@ void WINAPI CSecondaryTray_Unhide_Hook(void* pThis, int flags, int request) {
 // long as that thread says until the next step.
 DWORD WINAPI BarThreadProc(LPVOID) {
     HANDLE timer = CreateWaitableTimerExW(
-        nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */,
+        nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
         TIMER_ALL_ACCESS);
     if (!timer) {
         timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
@@ -2946,6 +2959,26 @@ DWORD WINAPI BarThreadProc(LPVOID) {
         CloseHandle(timer);
     }
     return 0;
+}
+
+// WM_WINDOWPOSCHANGING on a taskbar window the mod places, from either
+// subclass: the taskbar's own handler has it first, then BarPosChanging.
+// Returns false, having done nothing, for any other message or window.
+bool HandleBarPosChanging(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam,
+                          LRESULT* result) {
+    if (uMsg != WM_WINDOWPOSCHANGING || !lParam || !BarsHandled()) {
+        return false;
+    }
+    TaskbarRec* rec = RecFor(hWnd);
+    if (!rec || IsRectEmpty(&rec->display)) {
+        return false;
+    }
+    WINDOWPOS* wp = (WINDOWPOS*)lParam;
+    const int reqX = wp->x, reqY = wp->y;
+    const UINT reqFlags = wp->flags;
+    *result = DefSubclassProc(hWnd, uMsg, wParam, lParam);
+    BarPosChanging(rec, wp, reqX, reqY, reqFlags);
+    return true;
 }
 
 LRESULT CALLBACK SecondaryProc(HWND hWnd, UINT uMsg, WPARAM wParam,
@@ -2985,37 +3018,78 @@ LRESULT CALLBACK SecondaryProc(HWND hWnd, UINT uMsg, WPARAM wParam,
     }
 #endif
 
-    if (uMsg == WM_WINDOWPOSCHANGING && lParam && BarsHandled()) {
-        TaskbarRec* rec = RecFor(hWnd);
-        if (rec && !IsRectEmpty(&rec->display)) {
-            WINDOWPOS* wp = (WINDOWPOS*)lParam;
-            const int reqX = wp->x, reqY = wp->y;
-            const UINT reqFlags = wp->flags;
-            LRESULT r = DefSubclassProc(hWnd, uMsg, wParam, lParam);
-            BarPosChanging(rec, wp, reqX, reqY, reqFlags);
-            return r;
-        }
+    LRESULT placed;
+    if (HandleBarPosChanging(hWnd, uMsg, wParam, lParam, &placed)) {
+        return placed;
     }
 
     return DefSubclassProc(hWnd, uMsg, wParam, lParam);
 }
 
+// The displays as RefreshRecords last read them. Reading them asks each
+// display's driver for its mode, too much for every second, so they are read
+// again only when the layout may have changed: g_recsStale was set (Windows
+// said the displays or settings changed, the taskbar changed edge, or a
+// taskbar was asked somewhere off the display it was on), or the last refresh
+// found a taskbar no display claims. Taskbar thread only.
+// A slow re-read every 10 s also catches a layout that settled after the one
+// re-read Windows' message caused.
+DisplayList g_displays{};
+bool g_displaysLostBar = false;
+ULONGLONG g_displaysReadAt = 0;
+
+// Hand the primary's display, and which of its edges face another display, to
+// the threads that cannot read its record (TrayMonitorRect, EdgeEnabled).
+// `known` is whether this refresh found the primary on a display's edge. When
+// it did not (after an edge change, or while the taskbar is between
+// positions), the last display published stays as long as it is still one of
+// the displays, so TrayMonitorRect does not fall back to MonitorFromWindow,
+// which can name the neighbour; one that is gone is withdrawn. The mask is
+// only recomputed from a display this refresh confirmed.
+void PublishPrimaryFacts(bool known) {
+    const TaskbarRec* rec = PrimaryRec();
+    RECT own = rec && known ? rec->display : RECT{};
+    AcquireSRWLockExclusive(&g_primaryDisplayLock);
+    if (IsRectEmpty(&own)) {
+        bool stillThere = false;
+        for (int i = 0; i < g_displays.count; i++) {
+            stillThere |= !!EqualRect(&g_displays.rect[i], &g_primaryDisplay);
+        }
+        if (!stillThere) {
+            g_primaryDisplay = {};
+        }
+    } else {
+        g_primaryDisplay = own;
+    }
+    ReleaseSRWLockExclusive(&g_primaryDisplayLock);
+    if (IsRectEmpty(&own)) {
+        return;   // the mask stays as it was until the display is known
+    }
+
+    RECT others[MAX_TASKBARS];
+    int nOthers = 0;
+    for (int i = 0; i < g_displays.count; i++) {
+        if (!EqualRect(&g_displays.rect[i], &own)) {
+            others[nOthers++] = g_displays.rect[i];
+        }
+    }
+    InterlockedExchange(&g_facingMask, FacingMask(own, others, nOthers));
+}
+
 // Bring the records in line with the taskbar windows that exist, and their
 // display facts in line with the layout. Cheap enough for once a second, and
-// run at once when Windows says the displays or settings changed.
-void RefreshRecords() {
+// run at once when Windows says the displays or settings changed, which is
+// when `layoutChanged` is set.
+void RefreshRecords(bool layoutChanged) {
     HWND seen[MAX_TASKBARS];
     int nSeen = 0;
     if (g_trayWnd && IsWindow(g_trayWnd)) {
         seen[nSeen++] = g_trayWnd;
     }
-    const DWORD pid = GetCurrentProcessId();
     HWND w = nullptr;
     while (nSeen < MAX_TASKBARS &&
            (w = FindWindowExW(nullptr, w, L"Shell_SecondaryTrayWnd", nullptr))) {
-        DWORD owner = 0;
-        GetWindowThreadProcessId(w, &owner);
-        if (owner == pid) {
+        if (OwnedHere(w)) {
             seen[nSeen++] = w;
         }
     }
@@ -3031,8 +3105,14 @@ void RefreshRecords() {
         DropRec(toDrop[i]);
     }
 
-    DisplayList displays{};
-    EnumDisplayMonitors(nullptr, nullptr, CollectDisplay, (LPARAM)&displays);
+    const ULONGLONG now = GetTickCount64();
+    if (layoutChanged || g_displaysLostBar || g_displays.count == 0 ||
+        now - g_displaysReadAt >= 10000) {
+        g_displaysReadAt = now;
+        g_displays = {};
+        EnumDisplayMonitors(nullptr, nullptr, CollectDisplay,
+                            (LPARAM)&g_displays);
+    }
     const UINT edge = DockedEdge();
 
     for (int i = 0; i < nAdd && g_recCount < MAX_TASKBARS; i++) {
@@ -3048,68 +3128,70 @@ void RefreshRecords() {
         g_recs[g_recCount++] = rec;
     }
 
+    // A window between positions is claimed by no display for a moment; its
+    // facts stay as they were until the next refresh, which reads the
+    // displays again in case one changed without Windows saying so.
+    g_displaysLostBar = false;
+    bool primaryKnown = false;
     for (int i = 0; i < g_recCount; i++) {
-        // A window between positions is claimed by no display for a moment;
-        // its facts stay as they were until the next refresh.
-        FillRecFacts(&g_recs[i], displays, edge);
+        const bool found = FillRecFacts(&g_recs[i], g_displays, edge);
+        g_displaysLostBar |= !found;
+        primaryKnown |= found && g_recs[i].primary;
     }
+    PublishPrimaryFacts(primaryKnown);
 
     // Nothing is held any more (a display went, or they were rearranged):
     // every taskbar goes back to Windows.
     if (!BarsHandled()) {
         ReleaseAllBars();
+        return;
     }
 
     // Take over a taskbar that is already hidden where Windows parked it:
     // bring it onto its own display now, not at the next reveal.
-    if (BarsHandled()) {
-        for (int i = 0; i < g_recCount; i++) {
-            TaskbarRec* rec = &g_recs[i];
-            if (rec->placed || IsRectEmpty(&rec->display)) {
-                continue;
-            }
-            if (rec->inPlace && rec->hiddenNow > 0) {
-                // Parked by Windows, it has the neighbouring display's DPI,
-                // and moving it to the held position alone did not change
-                // that (measured: it stayed at the neighbour's DPI until its
-                // first reveal, which then drew the icons at the wrong size).
-                // Passing through the shown position, wholly on its own
-                // display, makes Windows settle the DPI now. An empty region
-                // keeps that step off the screen.
-                HRGN none = CreateRectRgn(0, 0, 0, 0);
-                if (none && !SetWindowRgn(rec->hwnd, none, TRUE)) {
-                    DeleteObject(none);
-                }
-                rec->clipped = true;
-                rec->region = {0, 0, 0, 0};
-                MoveBar(rec, rec->shown.x, rec->shown.y);
-                DLog(L"taskbar %p taken over while hidden: dpi now %u",
-                       rec->hwnd, GetDpiForWindow(rec->hwnd));
-            }
-            // A region may be left on the window by an instance of the mod
-            // that did not get to clean up. Treat it as unknown, so the
-            // placement below sets the right one or removes it.
-            rec->clipped = true;
-            rec->region = {-1, -1, -1, -1};
-            // ...and the content may have been left slid aside.
-            rec->contentMoved = true;
-            rec->contentDx = rec->contentDy = -1;
-            MoveBarContent(rec, 0, 0);
-
-            // Never take one over more hidden than the mod itself would hide
-            // it: a taskbar with nothing left on screen cannot be revealed.
-            const int most = HiddenTargetFor(rec);
-            if (rec->hiddenNow > most) {
-                rec->hiddenNow = rec->hiddenAsked = most;
-            }
-            // ...and one hidden where Windows hides it, with its 2 px sliver,
-            // goes to where the mod hides it: with "Hide completely" that
-            // sliver would otherwise stay on screen until the next reveal.
-            if (rec->hiddenNow > 0 && rec->hiddenNow >= most - 2) {
-                rec->hiddenNow = rec->hiddenAsked = most;
-            }
-            ApplyPlacement(rec, rec->hiddenNow);
+    for (int i = 0; i < g_recCount; i++) {
+        TaskbarRec* rec = &g_recs[i];
+        if (rec->placed || IsRectEmpty(&rec->display)) {
+            continue;
         }
+        if (rec->inPlace && rec->hiddenNow > 0) {
+            // Parked by Windows, it has the neighbouring display's DPI, and
+            // moving it to the held position alone did not change that
+            // (measured: it stayed at the neighbour's DPI until its first
+            // reveal, which then drew the icons at the wrong size). Passing
+            // through the shown position, wholly on its own display, makes
+            // Windows settle the DPI now. An empty region keeps that step off
+            // the screen.
+            HRGN none = CreateRectRgn(0, 0, 0, 0);
+            if (none && !SetWindowRgn(rec->hwnd, none, TRUE)) {
+                DeleteObject(none);
+            }
+            rec->clipped = true;
+            rec->region = {0, 0, 0, 0};
+            MoveBar(rec, rec->shown.x, rec->shown.y);
+            DLog(L"taskbar %p taken over while hidden: dpi now %u",
+                   rec->hwnd, GetDpiForWindow(rec->hwnd));
+        }
+        // A region may be left on the window by an instance of the mod that
+        // did not get to clean up, and the content may have been left slid
+        // aside. Treat both as unknown, so the placement below puts each
+        // right.
+        ForgetApplied(rec);
+        MoveBarContent(rec, 0, 0);
+
+        // Never take one over more hidden than the mod itself would hide it:
+        // a taskbar with nothing left on screen cannot be revealed.
+        const int most = HiddenTargetFor(rec);
+        if (rec->hiddenNow > most) {
+            rec->hiddenNow = rec->hiddenAsked = most;
+        }
+        // ...and one hidden where Windows hides it, with its 2 px sliver,
+        // goes to where the mod hides it: with "Hide completely" that sliver
+        // would otherwise stay on screen until the next reveal.
+        if (rec->hiddenNow > 0 && rec->hiddenNow >= most - 2) {
+            rec->hiddenNow = rec->hiddenAsked = most;
+        }
+        ApplyPlacement(rec, rec->hiddenNow);
     }
 }
 
@@ -3175,20 +3257,17 @@ void VerifyPlacements() {
              L"%s): putting it back at %d px hidden",
              rec->hwnd, regionRight ? L"right" : L"changed",
              contentRight ? L"right" : L"moved", rec->hiddenNow);
-        // Unknown now, so the placement sets or removes each.
-        rec->clipped = true;
-        rec->region = {-1, -1, -1, -1};
-        rec->contentMoved = true;
-        rec->contentDx = rec->contentDy = -1;
+        ForgetApplied(rec);
         ApplyPlacement(rec, rec->hiddenNow);
     }
 }
 
 void MaybeRefreshRecords() {
     const ULONGLONG now = GetTickCount64();
-    if (InterlockedExchange(&g_recsStale, 0) || now - g_recsRefreshed >= 1000) {
+    const bool stale = InterlockedExchange(&g_recsStale, 0) != 0;
+    if (stale || now - g_recsRefreshed >= 1000) {
         g_recsRefreshed = now;
-        RefreshRecords();
+        RefreshRecords(stale);
         VerifyPlacements();
     }
 }
@@ -3215,8 +3294,8 @@ LRESULT CALLBACK TrayWatchProc(HWND hWnd, UINT uMsg, WPARAM wParam,
          uMsg == TRAY_MSG_REMOTE_SETTINGS)) {
         RECT cur{};
         GetWindowRect(hWnd, &cur);
-        const UINT edge = *(UINT*)((BYTE*)g_trayUI + g_trayUiEdgeOffset);
-        const UINT stored = *(UINT*)((BYTE*)g_trayUI + g_trayUiFlagsOffset);
+        const UINT edge = TrayEdge();
+        const UINT stored = TrayFlags();
         if (uMsg == WM_WINDOWPOSCHANGING && lParam) {
             const WINDOWPOS* wp = (const WINDOWPOS*)lParam;
             DLog(L"edge change: Windows asks (%d,%d) %dx%d flags %#x; "
@@ -3240,7 +3319,7 @@ LRESULT CALLBACK TrayWatchProc(HWND hWnd, UINT uMsg, WPARAM wParam,
     // more than once. Only the first is an edge change.
     const bool sameEdge =
         uMsg == TRAY_MSG_PRIVATE_SETTING && g_trayUI && g_offsetsVerified &&
-        (UINT)lParam == *(UINT*)((BYTE*)g_trayUI + g_trayUiEdgeOffset);
+        (UINT)lParam == TrayEdge();
 
     if (!g_fatalReason && !sameEdge &&
         ((uMsg == TRAY_MSG_PRIVATE_SETTING &&
@@ -3265,15 +3344,9 @@ LRESULT CALLBACK TrayWatchProc(HWND hWnd, UINT uMsg, WPARAM wParam,
         // Without the timer a taskbar moved to the bottom stayed up until
         // the pointer next visited it. It must run while the mod still
         // answers GetAutoHideFlags, or it sees nothing to unhide.
-        if (g_trayUI && g_offsetsVerified && TrayUI_Unhide_Original) {
-            const UINT edge = *(UINT*)((BYTE*)g_trayUI + g_trayUiEdgeOffset);
-            const UINT stored =
-                *(UINT*)((BYTE*)g_trayUI + g_trayUiFlagsOffset);
-            if (edge < ABE_BOTTOM && (stored & 3) == 3) {
-                g_inWatcherCall = true;
-                TrayUI_Unhide_Original(g_trayUI, 1, 7);
-                g_inWatcherCall = false;
-            }
+        if (g_trayUI && g_offsetsVerified && TrayUI_Unhide_Original &&
+            TrayEdge() < ABE_BOTTOM && (TrayFlags() & 3) == 3) {
+            UnhideTray(1, 7);
         }
         ReleaseAllBars();
         for (int i = 0; i < g_recCount; i++) {
@@ -3289,9 +3362,8 @@ LRESULT CALLBACK TrayWatchProc(HWND hWnd, UINT uMsg, WPARAM wParam,
                               (LONG64)GetTickCount64() + EDGE_SETTLE_MS);
         InterlockedExchange(&g_inEdgeChange, 0);
         if (g_trayUI && g_offsetsVerified) {
-            const UINT edge = *(UINT*)((BYTE*)g_trayUI + g_trayUiEdgeOffset);
-            const UINT stored =
-                *(UINT*)((BYTE*)g_trayUI + g_trayUiFlagsOffset);
+            const UINT edge = TrayEdge();
+            const UINT stored = TrayFlags();
             RECT now{};
             GetWindowRect(hWnd, &now);
             DLog(L"edge change handled: edge now %u, flags %#x, window at "
@@ -3354,30 +3426,20 @@ LRESULT CALLBACK TrayWatchProc(HWND hWnd, UINT uMsg, WPARAM wParam,
         // the taskbar's thread, which is where this message is handled.
         // RestoreTaskbarIfHidden remains for when this message could not be
         // delivered, and does nothing once the taskbar is no longer hidden.
-        if (g_trayUI && g_offsetsVerified && TrayUI_Unhide_Original) {
-            const UINT edge = *(UINT*)((BYTE*)g_trayUI + g_trayUiEdgeOffset);
-            if (edge < ABE_BOTTOM) {
-                g_inWatcherCall = true;
-                TrayUI_Unhide_Original(g_trayUI, 3, 5);
-                g_inWatcherCall = false;
-            }
+        if (g_trayUI && g_offsetsVerified && TrayUI_Unhide_Original &&
+            TrayEdge() < ABE_BOTTOM) {
+            UnhideTray(3, 5);
         }
         return 1;
     }
 
-    if (uMsg == WM_WINDOWPOSCHANGING && lParam && BarsHandled()) {
-        TaskbarRec* rec = RecFor(hWnd);
-        if (rec && !IsRectEmpty(&rec->display)) {
-            WINDOWPOS* wp = (WINDOWPOS*)lParam;
-            const int reqX = wp->x, reqY = wp->y;
-            const UINT reqFlags = wp->flags;
-            LRESULT r = DefSubclassProc(hWnd, uMsg, wParam, lParam);
-            BarPosChanging(rec, wp, reqX, reqY, reqFlags);
-            return r;
-        }
+    LRESULT placed;
+    if (HandleBarPosChanging(hWnd, uMsg, wParam, lParam, &placed)) {
+        return placed;
     }
 
     if (g_watchMsg && uMsg == g_watchMsg) {
+        g_watchTick++;   // a new tick for ShellKeepsTaskbarUp
         if (!g_fatalReason) {
             MaybeRefreshRecords();
             WatchHeldReveals();
@@ -3406,17 +3468,11 @@ void EnsureTrayWindow() {
         return;
     }
 
-    DWORD pid = 0;
-    GetWindowThreadProcessId(tray, &pid);
-    if (pid != GetCurrentProcessId()) {
+    if (!OwnedHere(tray)) {
         return;   // another explorer.exe is the shell; nothing to do here
     }
 
-    if (tray != g_trayWnd) {
-        g_trayWnd = tray;
-        g_subclassed = false;
-    }
-
+    g_trayWnd = tray;
     g_subclassed = WindhawkUtils::SetWindowSubclassFromAnyThread(
                        g_trayWnd, TrayWatchProc, 0) != FALSE;
 }
@@ -3430,9 +3486,7 @@ bool ThisProcessOwnsTaskbar() {
         return false;   // no taskbar anywhere yet: undecided, so stay quiet
     }
 
-    DWORD pid = 0;
-    GetWindowThreadProcessId(tray, &pid);
-    return pid == GetCurrentProcessId();
+    return OwnedHere(tray);
 }
 
 // A failed mod leaves the taskbar behaving as it does with no mod installed,
@@ -3804,6 +3858,22 @@ void Wh_ModSettingsChanged() {
     LoadSettings();
 }
 
+// The taskbar.dll functions the mod hooks or calls, in the order a kKnownBuilds
+// row gives their addresses (tools/matcher's FIELDS, which
+// tests/test_hook_table.py holds this to). kTargets below says what each one
+// is; every list of them in the mod is a loop over that table.
+enum Target {
+    kGetStuckPlace,
+    kGetAutoHideFlags,
+    kSetAutoHideFlags,
+    kGetDockedRect,
+    kUnhide,
+    kSlideWindow,
+    kPermitAutoHide,
+    kSecondaryTrayUnhide,
+    kTargetCount
+};
+
 // Function addresses for taskbar builds whose symbols Microsoft has not
 // published, matched by hand against the previous build's PDB. Keyed by PDB
 // identity, so an entry applies to that exact file and nothing else, and only
@@ -3812,17 +3882,12 @@ struct KnownBuild {
     PCWSTR version;
     GUID pdbGuid;
     DWORD pdbAge;
-    DWORD getStuckPlace;
-    DWORD getAutoHideFlags;
-    DWORD setAutoHideFlags;
-    DWORD getDockedRect;
-    DWORD unhide;
-    DWORD slideWindow;
-    DWORD permitAutoHide;
-    // Optional: CSecondaryTray::_Unhide. 0, which a row that stops before it
-    // is filled with, where it was not matched with the certainty the others
-    // were.
-    DWORD secondaryTrayUnhide;
+    // Where each Target starts, as an offset into the image, in Target order.
+    // A row lists them after the age without braces of their own. 0, which a
+    // row that stops early is filled with, means absent: allowed for an
+    // optional target that was not matched with the certainty the others
+    // were, and failing KnownBuildLooksRight for any other.
+    DWORD rva[kTargetCount];
 };
 
 const KnownBuild kKnownBuilds[] = {
@@ -3856,34 +3921,104 @@ const KnownBuild* FindKnownBuild(HMODULE module) {
     return nullptr;
 }
 
+// TrayUI::GetStuckPlace is a leaf that touches no stack, so it has no entry in
+// the unwind table to check its address against. Its body is checked instead.
+const BYTE kGetStuckPlaceBody[] = {
+    0x8B, 0x81, 0x1C, 0x01, 0x00, 0x00,  // mov eax,[rcx+11Ch]
+    0x83, 0xF8, 0xFF,                    // cmp eax,-1
+    0x75, 0x06,                          // jne ret
+    0x8B, 0x81, 0x10, 0x01, 0x00, 0x00,  // mov eax,[rcx+110h]
+    0xC3,                                // ret
+};
+
+// What the mod needs of one Target. An optional one the mod works without:
+// absent, or not hooked, its _Original stays null and `unavailable` says what
+// is lost. A target with no hook is only called, and its _Original is pointed
+// at the function itself.
+struct HookTarget {
+    PCWSTR name;          // as the log and error messages name it
+    PCWSTR symbols[2];    // undecorated, as older and newer engines print it
+    bool optional;
+    void* hook;
+    void** original;
+    const BYTE* leafBody;   // the exact body, for a leaf with no unwind entry
+    size_t leafSize;
+    PCWSTR unavailable;
+};
+
+template <typename F>
+HookTarget Called(PCWSTR name, PCWSTR symbol, PCWSTR spaced, F* original,
+                  const BYTE* leafBody = nullptr, size_t leafSize = 0) {
+    return {name, {symbol, spaced}, false, nullptr, (void**)original,
+            leafBody, leafSize, nullptr};
+}
+
+template <typename F>
+HookTarget Hooked(PCWSTR name, PCWSTR symbol, PCWSTR spaced, F* original,
+                  std::type_identity_t<F> hook, PCWSTR unavailable = nullptr) {
+    return {name, {symbol, spaced}, unavailable != nullptr, (void*)hook,
+            (void**)original, nullptr, 0, unavailable};
+}
+
+// In Target order.
+const HookTarget kTargets[kTargetCount] = {
+    Called(L"GetStuckPlace",
+           LR"(public: virtual unsigned int __cdecl TrayUI::GetStuckPlace(void))",
+           LR"(public: virtual unsigned int __cdecl TrayUI::GetStuckPlace(void) )",
+           &TrayUI_GetStuckPlace_Original, kGetStuckPlaceBody,
+           sizeof(kGetStuckPlaceBody)),
+    Hooked(L"GetAutoHideFlags",
+           LR"(public: virtual unsigned int __cdecl TrayUI::GetAutoHideFlags(void))",
+           LR"(public: virtual unsigned int __cdecl TrayUI::GetAutoHideFlags(void) )",
+           &TrayUI_GetAutoHideFlags_Original, TrayUI_GetAutoHideFlags_Hook),
+    Called(L"SetAutoHideFlags",
+           LR"(public: virtual void __cdecl TrayUI::SetAutoHideFlags(unsigned int))",
+           LR"(public: virtual void __cdecl TrayUI::SetAutoHideFlags(unsigned int) )",
+           &TrayUI_SetAutoHideFlags_Original),
+    Called(L"GetDockedRect",
+           LR"(public: virtual unsigned int __cdecl TrayUI::GetDockedRect(struct tagRECT *,int))",
+           LR"(public: virtual unsigned int __cdecl TrayUI::GetDockedRect(struct tagRECT *,int) )",
+           &TrayUI_GetDockedRect_Original),
+    Hooked(L"Unhide",
+           LR"(public: virtual void __cdecl TrayUI::Unhide(enum TrayCommon::TrayUnhideFlags,enum TrayCommon::UnhideRequest))",
+           LR"(public: virtual void __cdecl TrayUI::Unhide(enum TrayCommon::TrayUnhideFlags,enum TrayCommon::UnhideRequest) )",
+           &TrayUI_Unhide_Original, TrayUI_Unhide_Hook),
+    Hooked(L"SlideWindow",
+           LR"(public: virtual void __cdecl TrayUI::SlideWindow(struct HWND__ *,struct tagRECT const *,struct HMONITOR__ *,bool,bool))",
+           LR"(public: virtual void __cdecl TrayUI::SlideWindow(struct HWND__ *,struct tagRECT const *,struct HMONITOR__ *,bool,bool) )",
+           &TrayUI_SlideWindow_Original, TrayUI_SlideWindow_Hook),
+    // What holds the taskbar on the bottom edge: the hide delay, an open
+    // Quick Settings panel, a notification's hold.
+    Hooked(L"CTaskListWnd::PermitAutoHide",
+           LR"(public: virtual int __cdecl CTaskListWnd::PermitAutoHide(void))",
+           LR"(public: virtual int __cdecl CTaskListWnd::PermitAutoHide(void) )",
+           &CTaskListWnd_PermitAutoHide_Original,
+           CTaskListWnd_PermitAutoHide_Hook,
+           L"on the bottom edge the hide delay and the holds for Quick "
+           L"Settings and notifications are unavailable"),
+    // Without it a flashing button shows secondary taskbars as Windows
+    // itself would; RevealSecondariesForFlash stands in when its _Original
+    // is null.
+    Hooked(L"CSecondaryTray::_Unhide",
+           LR"(private: void __cdecl CSecondaryTray::_Unhide(enum TrayCommon::TrayUnhideFlags,enum TrayCommon::UnhideRequest))",
+           LR"(private: void __cdecl CSecondaryTray::_Unhide(enum TrayCommon::TrayUnhideFlags,enum TrayCommon::UnhideRequest) )",
+           &CSecondaryTray_Unhide_Original, CSecondaryTray_Unhide_Hook,
+           L"secondary taskbars: notification handling unavailable on this "
+           L"build"),
+};
+
 // The table's addresses come from matching, not from symbols. Before patching
 // any of them, check each one lands where the matcher said it would: a
-// function start in the unwind table, or for GetStuckPlace, a leaf with no
-// unwind data, its exact body. A wrong entry then fails with a message instead
-// of patching the middle of a function and taking Explorer down with it. The
-// optional address is held to the same check when the entry gives one: an
-// entry with any address wrong is not trusted for the others.
+// function start in the unwind table, or for a leaf with no unwind data, its
+// exact body. A wrong entry then fails with a message instead of patching the
+// middle of a function and taking Explorer down with it. An optional address
+// is held to the same check when the entry gives one: an entry with any
+// address wrong is not trusted for the others.
 bool KnownBuildLooksRight(HMODULE taskbar, const KnownBuild& b) {
     const BYTE* base = (const BYTE*)taskbar;
     auto* nt = (const IMAGE_NT_HEADERS*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
     DWORD size = nt->OptionalHeader.SizeOfImage;
 
-    static const BYTE kGetStuckPlace[] = {
-        0x8B, 0x81, 0x1C, 0x01, 0x00, 0x00,  // mov eax,[rcx+11Ch]
-        0x83, 0xF8, 0xFF,                    // cmp eax,-1
-        0x75, 0x06,                          // jne ret
-        0x8B, 0x81, 0x10, 0x01, 0x00, 0x00,  // mov eax,[rcx+110h]
-        0xC3,                                // ret
-    };
-    if (b.getStuckPlace >= size - sizeof(kGetStuckPlace) ||
-        memcmp(base + b.getStuckPlace, kGetStuckPlace,
-               sizeof(kGetStuckPlace)) != 0) {
-        return false;
-    }
-
-    const DWORD starts[] = {b.getAutoHideFlags, b.setAutoHideFlags,
-                            b.getDockedRect,    b.unhide,
-                            b.slideWindow,      b.permitAutoHide};
     auto isFunctionStart = [base, size](DWORD rva) {
         DWORD64 imageBase = 0;
         PRUNTIME_FUNCTION fn =
@@ -3892,72 +4027,48 @@ bool KnownBuildLooksRight(HMODULE taskbar, const KnownBuild& b) {
                        : nullptr;
         return fn && imageBase == (DWORD64)base && fn->BeginAddress == rva;
     };
-    for (DWORD rva : starts) {
-        if (!isFunctionStart(rva)) {
+    for (int i = 0; i < kTargetCount; i++) {
+        const HookTarget& t = kTargets[i];
+        const DWORD rva = b.rva[i];
+        if (!rva) {
+            if (t.optional) {
+                continue;
+            }
+            return false;
+        }
+        if (t.leafBody ? rva >= size - t.leafSize ||
+                             memcmp(base + rva, t.leafBody, t.leafSize) != 0
+                       : !isFunctionStart(rva)) {
             return false;
         }
     }
-    return !b.secondaryTrayUnhide || isFunctionStart(b.secondaryTrayUnhide);
+    return true;
 }
 
-// Where the functions the mod hooks or calls start in taskbar.dll, resolved
-// without hooking any of them. Once a function is hooked, its _Original
-// pointer is a trampoline: the engine's relocated copy of however many leading
-// instructions the patch displaced, followed by a jump back. How much of it
-// matches the real function varies by engine version, so reading through it
-// gives different answers on machines with identical taskbar.dll. Code that
-// reads a function's own instructions reads them from here, before anything
-// is hooked, which also means an unrecognised build is never patched.
-// permitAutoHide and secondaryTrayUnhide may be null.
+// Where the functions the mod hooks or calls start in taskbar.dll, in Target
+// order, resolved without hooking any of them. Once a function is hooked, its
+// _Original pointer is a trampoline: the engine's relocated copy of however
+// many leading instructions the patch displaced, followed by a jump back. How
+// much of it matches the real function varies by engine version, so reading
+// through it gives different answers on machines with identical taskbar.dll.
+// Code that reads a function's own instructions reads them from here, before
+// anything is hooked, which also means an unrecognised build is never patched.
+// An optional target may be null.
 struct HookTargets {
-    TrayUI_GetStuckPlace_t getStuckPlace;
-    TrayUI_GetAutoHideFlags_t getAutoHideFlags;
-    TrayUI_SetAutoHideFlags_t setAutoHideFlags;
-    TrayUI_GetDockedRect_t getDockedRect;
-    TrayUI_Unhide_t unhide;
-    TrayUI_SlideWindow_t slideWindow;
-    CTaskListWnd_PermitAutoHide_t permitAutoHide;
-    CSecondaryTray_Unhide_t secondaryTrayUnhide;
+    void* at[kTargetCount];
 };
 
 // Every symbol in one HookSymbols call. Windhawk caches one symbol list per
 // mod and PDB, the last call's, so a second call on taskbar.dll would replace
 // the first one's entry, and every Explorer start would parse the PDB again.
-// All are optional here; SetUpHooks decides which it cannot do without.
+// All are optional here; HookTaskbar decides which it cannot do without.
 bool ResolveFromSymbols(HMODULE taskbar, HookTargets* t) {
-    WindhawkUtils::SYMBOL_HOOK symbols[] = {
-        {{LR"(public: virtual unsigned int __cdecl TrayUI::GetStuckPlace(void))",
-          LR"(public: virtual unsigned int __cdecl TrayUI::GetStuckPlace(void) )"},
-         &t->getStuckPlace, nullptr, true},
-
-        {{LR"(public: virtual unsigned int __cdecl TrayUI::GetAutoHideFlags(void))",
-          LR"(public: virtual unsigned int __cdecl TrayUI::GetAutoHideFlags(void) )"},
-         &t->getAutoHideFlags, nullptr, true},
-
-        {{LR"(public: virtual void __cdecl TrayUI::SetAutoHideFlags(unsigned int))",
-          LR"(public: virtual void __cdecl TrayUI::SetAutoHideFlags(unsigned int) )"},
-         &t->setAutoHideFlags, nullptr, true},
-
-        {{LR"(public: virtual unsigned int __cdecl TrayUI::GetDockedRect(struct tagRECT *,int))",
-          LR"(public: virtual unsigned int __cdecl TrayUI::GetDockedRect(struct tagRECT *,int) )"},
-         &t->getDockedRect, nullptr, true},
-
-        {{LR"(public: virtual void __cdecl TrayUI::Unhide(enum TrayCommon::TrayUnhideFlags,enum TrayCommon::UnhideRequest))",
-          LR"(public: virtual void __cdecl TrayUI::Unhide(enum TrayCommon::TrayUnhideFlags,enum TrayCommon::UnhideRequest) )"},
-         &t->unhide, nullptr, true},
-
-        {{LR"(public: virtual void __cdecl TrayUI::SlideWindow(struct HWND__ *,struct tagRECT const *,struct HMONITOR__ *,bool,bool))",
-          LR"(public: virtual void __cdecl TrayUI::SlideWindow(struct HWND__ *,struct tagRECT const *,struct HMONITOR__ *,bool,bool) )"},
-         &t->slideWindow, nullptr, true},
-
-        {{LR"(public: virtual int __cdecl CTaskListWnd::PermitAutoHide(void))",
-          LR"(public: virtual int __cdecl CTaskListWnd::PermitAutoHide(void) )"},
-         &t->permitAutoHide, nullptr, true},
-
-        {{LR"(private: void __cdecl CSecondaryTray::_Unhide(enum TrayCommon::TrayUnhideFlags,enum TrayCommon::UnhideRequest))",
-          LR"(private: void __cdecl CSecondaryTray::_Unhide(enum TrayCommon::TrayUnhideFlags,enum TrayCommon::UnhideRequest) )"},
-         &t->secondaryTrayUnhide, nullptr, true},
-    };
+    WindhawkUtils::SYMBOL_HOOK symbols[kTargetCount];
+    for (int i = 0; i < kTargetCount; i++) {
+        symbols[i] = WindhawkUtils::SYMBOL_HOOK(
+            {kTargets[i].symbols[0], kTargets[i].symbols[1]}, &t->at[i],
+            nullptr, true);
+    }
     return WindhawkUtils::HookSymbols(taskbar, symbols, ARRAYSIZE(symbols));
 }
 
@@ -3965,20 +4076,9 @@ bool ResolveFromSymbols(HMODULE taskbar, HookTargets* t) {
 // Every one of these is load-bearing: running with any missing would change
 // nothing while appearing to work.
 PCWSTR MissingRequired(const HookTargets& t) {
-    const struct {
-        PCWSTR name;
-        void* ptr;
-    } required[] = {
-        {L"GetStuckPlace", (void*)t.getStuckPlace},
-        {L"GetAutoHideFlags", (void*)t.getAutoHideFlags},
-        {L"SetAutoHideFlags", (void*)t.setAutoHideFlags},
-        {L"GetDockedRect", (void*)t.getDockedRect},
-        {L"Unhide", (void*)t.unhide},
-        {L"SlideWindow", (void*)t.slideWindow},
-    };
-    for (const auto& r : required) {
-        if (!r.ptr) {
-            return r.name;
+    for (int i = 0; i < kTargetCount; i++) {
+        if (!kTargets[i].optional && !t.at[i]) {
+            return kTargets[i].name;
         }
     }
     return nullptr;
@@ -3986,41 +4086,108 @@ PCWSTR MissingRequired(const HookTargets& t) {
 
 // The same functions at the tabled addresses; 0 in the table stays null.
 HookTargets ResolveFromKnownBuild(HMODULE taskbar, const KnownBuild& b) {
-    auto at = [taskbar](DWORD rva) {
-        return rva ? (void*)((BYTE*)taskbar + rva) : nullptr;
-    };
-    return {
-        (TrayUI_GetStuckPlace_t)at(b.getStuckPlace),
-        (TrayUI_GetAutoHideFlags_t)at(b.getAutoHideFlags),
-        (TrayUI_SetAutoHideFlags_t)at(b.setAutoHideFlags),
-        (TrayUI_GetDockedRect_t)at(b.getDockedRect),
-        (TrayUI_Unhide_t)at(b.unhide),
-        (TrayUI_SlideWindow_t)at(b.slideWindow),
-        (CTaskListWnd_PermitAutoHide_t)at(b.permitAutoHide),
-        (CSecondaryTray_Unhide_t)at(b.secondaryTrayUnhide),
-    };
+    HookTargets t = {};
+    for (int i = 0; i < kTargetCount; i++) {
+        t.at[i] = b.rva[i] ? (BYTE*)taskbar + b.rva[i] : nullptr;
+    }
+    return t;
 }
 
 // Hooks the functions the mod replaces, and points the _Original pointers of
-// the ones it only calls at the functions themselves. CSecondaryTray::_Unhide
-// is left to the caller, since the mod works without it.
-bool SetHooks(const HookTargets& t) {
-    TrayUI_GetStuckPlace_Original = t.getStuckPlace;
-    TrayUI_SetAutoHideFlags_Original = t.setAutoHideFlags;
-    TrayUI_GetDockedRect_Original = t.getDockedRect;
+// the ones it only calls at the functions themselves. An optional function
+// that is absent, or cannot be hooked, keeps a null _Original, and the log
+// says what is lost and where the addresses came from (`source`). Returns
+// false when a required one cannot be hooked.
+bool SetHooks(const HookTargets& t, PCWSTR source) {
+    for (int i = 0; i < kTargetCount; i++) {
+        const HookTarget& h = kTargets[i];
+        void* at = t.at[i];
+        bool ok;
+        if (!h.hook) {
+            *h.original = at;
+            ok = at != nullptr;
+        } else {
+            ok = at && Wh_SetFunctionHook(at, h.hook, h.original);
+        }
+        if (ok) {
+            continue;
+        }
+        if (!h.optional) {
+            return false;
+        }
+        *h.original = nullptr;
+        Wh_Log(L"%s %s (%s): %s", h.name,
+               at ? L"could not be hooked" : L"not found", source,
+               h.unavailable);
+    }
+    return true;
+}
 
-    return WindhawkUtils::SetFunctionHook(t.getAutoHideFlags,
-                                          TrayUI_GetAutoHideFlags_Hook,
-                                          &TrayUI_GetAutoHideFlags_Original) &&
-           WindhawkUtils::SetFunctionHook(t.unhide, TrayUI_Unhide_Hook,
-                                          &TrayUI_Unhide_Original) &&
-           WindhawkUtils::SetFunctionHook(t.slideWindow,
-                                          TrayUI_SlideWindow_Hook,
-                                          &TrayUI_SlideWindow_Original) &&
-           (!t.permitAutoHide ||
-            WindhawkUtils::SetFunctionHook(
-                t.permitAutoHide, CTaskListWnd_PermitAutoHide_Hook,
-                &CTaskListWnd_PermitAutoHide_Original));
+// Resolves and hooks the functions the mod needs in taskbar.dll, loaded at
+// `taskbar`. Returns nullptr when the mod is ready, or a reason fit to put in
+// front of a user.
+PCWSTR HookTaskbar(HMODULE taskbar) {
+    HookTargets t = {};
+    const bool resolved =
+        ResolveFromSymbols(taskbar, &t) && t.at[kGetAutoHideFlags];
+    const PCWSTR missingFromSymbols = resolved ? MissingRequired(t) : nullptr;
+
+    // The table stands in when symbols failed, or resolved without a function
+    // the mod needs; published symbols that have everything always win. An
+    // entry that passes KnownBuildLooksRight has every required address: a
+    // 0 there fails the check.
+    const KnownBuild* known = nullptr;
+    if (!resolved || missingFromSymbols) {
+        known = FindKnownBuild(taskbar);
+    }
+    WCHAR source[64] = L"symbols";
+    if (known) {
+        if (!KnownBuildLooksRight(taskbar, *known)) {
+            Wh_Log(L"built-in addresses for taskbar.dll %s failed the check",
+                   known->version);
+            return L"The mod's built-in addresses for this taskbar.dll did "
+                   L"not check out, so it has left the taskbar alone. Please "
+                   L"report this; the mod needs updating to match.";
+        }
+        if (missingFromSymbols) {
+            Wh_Log(L"symbols lack %s, using the built-in addresses for "
+                   L"taskbar.dll %s",
+                   missingFromSymbols, known->version);
+        } else {
+            Wh_Log(L"no symbols, using the built-in addresses for taskbar.dll "
+                   L"%s",
+                   known->version);
+        }
+        wsprintfW(source, L"built-in %s", known->version);
+        t = ResolveFromKnownBuild(taskbar, *known);
+    } else if (!resolved) {
+        g_symbolsMissingFor = taskbar;
+        return L"The taskbar's debug symbols could not be resolved. "
+               L"Windhawk downloads these from Microsoft the first time a "
+               L"mod needs them, so check the internet connection and "
+               L"reload the mod.";
+    } else if (missingFromSymbols) {
+        static WCHAR missing[256];
+        wsprintfW(missing,
+                  L"The taskbar function %s could not be found, so the mod "
+                  L"cannot hook it. This usually means the debug symbols "
+                  L"are incomplete; reloading the mod re-downloads them.",
+                  missingFromSymbols);
+        return missing;
+    }
+
+    g_offsetsVerified = ScanForOffsets((const BYTE*)t.at[kGetAutoHideFlags]);
+    if (!g_offsetsVerified) {
+        return L"This build of taskbar.dll does not match what the mod was "
+               L"built against, so it cannot safely read the taskbar's state. "
+               L"A Windows update most likely changed it, and the mod needs "
+               L"updating to match.";
+    }
+
+    if (!SetHooks(t, source)) {
+        return L"The mod could not hook the taskbar's functions.";
+    }
+    return nullptr;
 }
 
 // Returns nullptr when the mod is ready, or a reason fit to put in front of a
@@ -4041,94 +4208,8 @@ PCWSTR SetUpHooks() {
         return L"taskbar.dll could not be loaded.";
     }
 
-    HookTargets t = {};
-    bool resolved = ResolveFromSymbols(taskbar, &t) && t.getAutoHideFlags;
-    PCWSTR missingFromSymbols = resolved ? MissingRequired(t) : nullptr;
-
-    // The table stands in when symbols failed, or resolved without a function
-    // the mod needs; published symbols that have everything always win.
-    const KnownBuild* known = nullptr;
-    if (!resolved || missingFromSymbols) {
-        known = FindKnownBuild(taskbar);
-    }
-    if (known) {
-        if (!KnownBuildLooksRight(taskbar, *known)) {
-            Wh_Log(L"built-in addresses for taskbar.dll %s failed the check",
-                   known->version);
-            return L"The mod's built-in addresses for this taskbar.dll did "
-                   L"not check out, so it has left the taskbar alone. Please "
-                   L"report this; the mod needs updating to match.";
-        }
-        if (missingFromSymbols) {
-            Wh_Log(L"symbols lack %s, using the built-in addresses for "
-                   L"taskbar.dll %s",
-                   missingFromSymbols, known->version);
-        } else {
-            Wh_Log(L"no symbols, using the built-in addresses for taskbar.dll "
-                   L"%s",
-                   known->version);
-        }
-        t = ResolveFromKnownBuild(taskbar, *known);
-    } else if (!resolved) {
-        g_symbolsMissingFor = taskbar;
-        return L"The taskbar's debug symbols could not be resolved. "
-               L"Windhawk downloads these from Microsoft the first time a "
-               L"mod needs them, so check the internet connection and "
-               L"reload the mod.";
-    }
-
-    g_offsetsVerified = ScanForOffsets((const BYTE*)t.getAutoHideFlags);
-    if (!g_offsetsVerified) {
-        return L"This build of taskbar.dll does not match what the mod was "
-               L"built against, so it cannot safely read the taskbar's state. "
-               L"A Windows update most likely changed it, and the mod needs "
-               L"updating to match.";
-    }
-
-    if (PCWSTR name = MissingRequired(t)) {
-        static WCHAR missing[256];
-        wsprintfW(missing,
-                  L"The taskbar function %s could not be found, so the mod "
-                  L"cannot hook it. This usually means the debug symbols "
-                  L"are incomplete; reloading the mod re-downloads them.",
-                  name);
-        return missing;
-    }
-
-    // Not required, since the rest of the mod works without it, but it is
-    // what holds the taskbar on the bottom edge: the hide delay, an open
-    // Quick Settings panel, a notification's hold.
-    if (!t.permitAutoHide) {
-        Wh_Log(L"CTaskListWnd::PermitAutoHide not found: on the bottom edge "
-               L"the hide delay and the holds for Quick Settings and "
-               L"notifications are unavailable");
-    }
-
-    if (!SetHooks(t)) {
-        return L"The mod could not hook the taskbar's functions.";
-    }
-
-    // Optional: from symbols, or from kKnownBuilds where the entry has its
-    // address (KnownBuildLooksRight has checked it with the others). Without
-    // it the rest of the mod works, and a flashing button shows secondary
-    // taskbars as Windows itself would.
-    bool secondaryHooked =
-        t.secondaryTrayUnhide &&
-        WindhawkUtils::SetFunctionHook(t.secondaryTrayUnhide,
-                                       CSecondaryTray_Unhide_Hook,
-                                       &CSecondaryTray_Unhide_Original);
-    if (!secondaryHooked || !CSecondaryTray_Unhide_Original) {
-        // RevealSecondariesForFlash stands in when this pointer is null.
-        CSecondaryTray_Unhide_Original = nullptr;
-        Wh_Log(L"secondary taskbars: notification handling unavailable on "
-               L"this build%s",
-               known && !known->secondaryTrayUnhide
-                   ? L" (no built-in address for it)"
-                   : L"");
-    } else if (known) {
-        Wh_Log(L"secondary taskbars: notification handling uses the built-in "
-               L"address for taskbar.dll %s",
-               known->version);
+    if (PCWSTR reason = HookTaskbar(taskbar)) {
+        return reason;
     }
 
     // Pacing the reveal means pacing a loop this mod does not own. The hook is
@@ -4153,8 +4234,33 @@ PCWSTR SetUpHooks() {
     return nullptr;
 }
 
+// g_facingMask before the first RefreshRecords, which waits for the taskbar
+// window and the first watch tick, while the hooks may already be asking
+// EdgeEnabled. The primary taskbar is always on the primary display, whose
+// top-left corner is (0,0).
+void SeedFacingMask() {
+    DisplayList displays{};
+    EnumDisplayMonitors(nullptr, nullptr, CollectDisplay, (LPARAM)&displays);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY),
+                         &mi)) {
+        return;
+    }
+    RECT others[MAX_TASKBARS];
+    int nOthers = 0;
+    for (int i = 0; i < displays.count; i++) {
+        if (!EqualRect(&displays.rect[i], &mi.rcMonitor)) {
+            others[nOthers++] = displays.rect[i];
+        }
+    }
+    InterlockedExchange(&g_facingMask,
+                        FacingMask(mi.rcMonitor, others, nOthers));
+}
+
 BOOL Wh_ModInit() {
     LoadSettings();
+    SeedFacingMask();
 
     g_fatalReason = SetUpHooks();
     if (g_fatalReason) {
@@ -4209,12 +4315,11 @@ void RestoreTaskbarIfHidden() {
         return;
     }
 
-    UINT edge = *(UINT*)((BYTE*)g_trayUI + g_trayUiEdgeOffset);
-    if (edge >= ABE_BOTTOM) {
+    if (TrayEdge() >= ABE_BOTTOM) {
         return;
     }
 
-    UINT* flags = (UINT*)((BYTE*)g_trayUI + g_trayUiFlagsOffset);
+    UINT* flags = TrayField(g_trayUiFlagsOffset);
     if (!(*flags & ABS_AUTOHIDE) || !(*flags & ABS_ALWAYSONTOP)) {
         return;   // not hidden
     }
@@ -4296,10 +4401,7 @@ void ReleaseBarsOnUnload() {
     // regions: an empty one makes it invisible for good. Removing a region
     // works from any thread.
     auto contentHome = [](HWND bar) {
-        if (HWND content = FindWindowExW(
-                bar, nullptr,
-                L"Windows.UI.Composition.DesktopWindowContentBridge",
-                nullptr)) {
+        if (HWND content = FindBarContent(bar)) {
             SetWindowPos(content, nullptr, 0, 0, 0, 0,
                          SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
@@ -4308,12 +4410,9 @@ void ReleaseBarsOnUnload() {
         SetWindowRgn(g_trayWnd, nullptr, TRUE);
         contentHome(g_trayWnd);
     }
-    const DWORD pid = GetCurrentProcessId();
     for (HWND w = nullptr;
          (w = FindWindowExW(nullptr, w, L"Shell_SecondaryTrayWnd", nullptr));) {
-        DWORD owner = 0;
-        GetWindowThreadProcessId(w, &owner);
-        if (owner == pid) {
+        if (OwnedHere(w)) {
             SetWindowRgn(w, nullptr, TRUE);
             contentHome(w);
         }
@@ -4333,11 +4432,13 @@ void Wh_ModBeforeUninit() {
 void Wh_ModUninit() {
     StopWatchThread();
 
-    for (HANDLE* h : {&g_slideTimer}) {
-        if (*h) {
-            CloseHandle(*h);
-            *h = nullptr;
-        }
+    if (g_slideTimer) {
+        CloseHandle(g_slideTimer);
+        g_slideTimer = nullptr;
+    }
+    if (g_barSlideTimer) {
+        CloseHandle(g_barSlideTimer);
+        g_barSlideTimer = nullptr;
     }
 
     ReleaseBarsOnUnload();

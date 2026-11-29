@@ -6,6 +6,7 @@ import uuid
 
 DIR_IMPORT, DIR_EXCEPTION, DIR_DEBUG, DIR_DELAY_IMPORT = 1, 3, 6, 13
 UNW_FLAG_CHAININFO = 0x4
+SCN_MEM_EXECUTE = 0x20000000   # IMAGE_SCN_MEM_EXECUTE, in a section's characteristics
 
 
 class PE:
@@ -58,13 +59,6 @@ class PE:
         out = self.data[s[3] + off:s[3] + min(off + n, s[4])]
         return out + b'\0' * (n - len(out))
 
-    def u32(self, rva):
-        return struct.unpack('<I', self.read(rva, 4))[0]
-
-    def is_code(self, rva):
-        s = self._section(rva)
-        return bool(s and s[5] & 0x20000000)   # IMAGE_SCN_MEM_EXECUTE
-
     # -- identity ---------------------------------------------------------
 
     def codeview(self):
@@ -92,6 +86,10 @@ class PE:
             raise ValueError(f'{self.name}: no version resource')
         ms, ls = struct.unpack_from('<II', self.data, i + 8)
         return f'{ms >> 16}.{ms & 0xFFFF}.{ls >> 16}.{ls & 0xFFFF}'
+
+    def version(self):
+        """file_version as a tuple of numbers, to compare builds by."""
+        return tuple(int(p) for p in self.file_version().split('.'))
 
     # -- code -------------------------------------------------------------
 

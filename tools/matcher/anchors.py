@@ -5,6 +5,7 @@ import re
 import struct
 
 from . import scan
+from .pe import SCN_MEM_EXECUTE
 
 GET_STUCK_PLACE = bytes.fromhex('8B811C010000 83F8FF 7506 8B8110010000 C3')
 PERMIT_FIELDS = bytes.fromhex('4C8D8790010000488D9798010000')   # lea r8,[rdi+190h]; lea rdx,[rdi+198h]
@@ -13,7 +14,7 @@ PERMIT_LIST = bytes.fromhex('488D8F40020000')   # lea rcx,[rdi+240h]
 
 def _code(pe):
     for name, va, _, ptr, raw_size, chars in pe.sections:
-        if chars & 0x20000000:
+        if chars & SCN_MEM_EXECUTE:
             yield va, pe.data[ptr:ptr + raw_size]
 
 
@@ -55,8 +56,13 @@ def rip_referrers(pe, target):
 
 
 def string_referrers(pe, s):
-    rvas = pe.find_string(s, wide=True) or pe.find_string(s, wide=False)
-    return sorted({f for rva in rvas for f in rip_referrers(pe, rva)})
+    """Functions that refer to the string s. Kept per PE: two anchors look up
+    the same string, and each lookup scans all the code."""
+    found = vars(pe).setdefault('_string_referrers', {})
+    if s not in found:
+        rvas = pe.find_string(s, wide=True) or pe.find_string(s, wide=False)
+        found[s] = sorted({f for rva in rvas for f in rip_referrers(pe, rva)})
+    return list(found[s])
 
 
 def get_auto_hide_flags(pe):

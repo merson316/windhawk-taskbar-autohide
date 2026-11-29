@@ -11,11 +11,11 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from matcher.apply import known_builds  # noqa: E402
+from matcher.apply import SRC, known_builds, parse_known_builds  # noqa: E402
 from matcher.buildcheck import accepted_layouts, os_builds, reads_durations  # noqa: E402
 from make_debug_build import has_switch  # noqa: E402
 from matcher.pe import PE  # noqa: E402
@@ -23,7 +23,6 @@ from matcher.reference import pdb_published  # noqa: E402
 
 COMPAT = 'docs/compatibility.json'
 BUILDS = 'docs/builds.json'
-SRC = 'src/taskbar-autohide-any-edge.wh.cpp'
 OTHER_BUILDS = ("Other builds: works wherever Windhawk can download the taskbar's symbols, "
                 'unless an update changes the code the mod checks; in that case the mod shows '
                 'a warning instead of hooking.')
@@ -122,15 +121,11 @@ def source_at(version):
     return _git('show', f'{tag}:{SRC}') + '\n'
 
 
-def known_at(version):
-    with tempfile.NamedTemporaryFile('w', suffix='.cpp', delete=False) as f:
-        f.write(source_at(version))
+def known_in(source):
     try:
-        return known_builds(f.name)
+        return parse_known_builds(source)
     except ValueError:      # versions before 1.17.0 have no table
         return []
-    finally:
-        os.unlink(f.name)
 
 
 def main():
@@ -148,9 +143,11 @@ def main():
                if args.changes else draft_changes(args.version))
     builds = json.load(open(BUILDS)) if os.path.exists(BUILDS) else []
     tested = {c['taskbar'] for c in compat if args.version in c['tested_with']}
-    known = known_at(args.version)
-    published = {k['pdb_key'] for k in known if pdb_published(k['pdb_key'])[0]}
     source = source_at(args.version)
+    known = known_in(source)
+    with ThreadPoolExecutor() as pool:
+        answers = pool.map(lambda k: pdb_published(k['pdb_key'])[0], known)
+        published = {k['pdb_key'] for k, ok in zip(known, answers) if ok}
     should_work = should_work_for(accepted_layouts(source), builds, tested, known, published,
                                   durations_needed=reads_durations(source))
     print(render(args.version, compat, changes, should_work, debug_build=has_switch(source)))

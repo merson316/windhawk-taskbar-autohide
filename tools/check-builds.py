@@ -31,10 +31,10 @@ def main():
             continue
         pe = PE(dll)
         pdb = fetch_pdb(pe.pdb_key())
-        row = check_build(pe, pdb) if pdb else {'taskbar': version, 'resolved': None, 'layout': None,
-                                                'durations': False}
-        row = {'taskbar': row['taskbar'], 'symbols': pdb is not None, **{k: row[k] for k in
-                                                                         ('resolved', 'layout', 'durations')}}
+        checked = check_build(pe, pdb) if pdb else {'taskbar': version, 'resolved': None, 'layout': None,
+                                                    'durations': False}
+        row = {'taskbar': checked['taskbar'], 'symbols': pdb is not None, 'resolved': checked['resolved'],
+               'layout': checked['layout'], 'durations': checked['durations']}
         out.append(row)
         print(f'{version}: {row}')
     with open(OUT, 'w') as f:

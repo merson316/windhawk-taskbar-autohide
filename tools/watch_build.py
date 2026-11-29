@@ -22,11 +22,9 @@ signing unavailable, 5 symbol server unreachable or PDB not downloadable yet,
 published build fails the mod's checks, 8 release.sh refused a build PR
 (notified)."""
 import datetime
-import glob
 import os
 import re
 import shlex
-import struct
 import subprocess
 import sys
 import tempfile
@@ -39,7 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.modules.setdefault('watch_build', sys.modules[__name__])
 
 from matcher import FIELDS, reference, reference_rvas  # noqa: E402
-from matcher.apply import apply_entry, known_builds  # noqa: E402
+from matcher.apply import README, SRC, apply_entry, parse_known_builds  # noqa: E402
 from matcher.buildcheck import accepted_layouts, check_build, reads_durations  # noqa: E402
 from matcher.match import evidence_table, format_entry, match_build  # noqa: E402
 from matcher.pdb import publics  # noqa: E402
@@ -47,8 +45,6 @@ from matcher.pe import PE  # noqa: E402
 from matcher.reference import auto_reference, fetch_pdb, pdb_published  # noqa: E402
 
 REPO = os.getcwd()
-SRC = 'src/taskbar-autohide-any-edge.wh.cpp'
-README = 'README.md'
 TEMPLATE = '.github/pull_request_template/new-build.md'
 DLL = os.environ.get('TASKBAR_DLL', '/mnt/c/Windows/System32/taskbar.dll')
 FETCH_WAIT = float(os.environ.get('FETCH_WAIT', 600))   # seconds to keep trying GitHub
@@ -114,16 +110,6 @@ def signing_available():
             return False
 
 
-def known_on_main():
-    """kKnownBuilds as origin/main has it, not as the checkout happens to be."""
-    with tempfile.NamedTemporaryFile('w', suffix='.cpp', delete=False) as f:
-        f.write(git('show', f'origin/main:{SRC}').stdout)
-    try:
-        return known_builds(f.name)
-    finally:
-        os.unlink(f.name)
-
-
 def open_pr(version, branch, ref_version, entry, evidence):
     """Commit the entry on a new branch from origin/main in a temporary
     worktree, push it and open a ready PR (not a draft: it releases itself
@@ -161,21 +147,12 @@ def open_pr(version, branch, ref_version, entry, evidence):
         git('branch', '-q', '-D', branch, check=False)
 
 
-def _version(pe):
-    return tuple(int(x) for x in pe.file_version().split('.'))
-
-
 def staged_build(current):
     """The newest taskbar.dll in WinSxS if it is newer than the running one:
     an update has staged it, and it takes over at the next restart."""
     newest = None
-    for path in glob.glob(f'{reference.WINSXS}/amd64_microsoft-windows-taskbar-dll_*/Taskbar.dll'):
-        try:
-            pe = PE(path)
-            pe.pdb_key()
-        except (OSError, ValueError, struct.error):
-            continue
-        if _version(pe) > _version(current) and (newest is None or _version(pe) > _version(newest)):
+    for pe in reference.winsxs_builds():
+        if pe.version() > current.version() and (newest is None or pe.version() > newest.version()):
             newest = pe
     return newest
 
@@ -239,8 +216,9 @@ def check_builds(builds, dry_run):
     """Check each build against origin/main as it is now; return the exit
     codes and the numbers of the PRs opened."""
     fetch_when_reachable()
-    known = known_on_main()
+    # kKnownBuilds as origin/main has it, not as the checkout happens to be.
     source = git('show', f'origin/main:{SRC}').stdout
+    known = parse_known_builds(source)
     layouts = accepted_layouts(source)
     durations_needed = reads_durations(source)
     results = [check(pe, is_staged, known, layouts, dry_run, durations_needed) for pe, is_staged in builds]

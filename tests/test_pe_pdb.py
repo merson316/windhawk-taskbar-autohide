@@ -1,10 +1,5 @@
-from matcher import HOOKED
-from matcher.pdb import publics
+from matcher import HOOKED, pdb_rvas
 from matcher.pe import PE
-
-
-def by_field(found):
-    return {field: found[name] for field, name in HOOKED.items() if name in found}
 
 
 def test_codeview_9807(dll_9807):
@@ -15,7 +10,7 @@ def test_codeview_9807(dll_9807):
 
 
 def test_publics_9549(pdb_9549):
-    assert by_field(publics(pdb_9549, list(HOOKED.values()))) == {
+    assert pdb_rvas(pdb_9549, HOOKED) == {
         'getAutoHideFlags': 0x16500, 'setAutoHideFlags': 0x91910,
         'slideWindow': 0x5D760, 'getStuckPlace': 0x6B5E0,
         'getDockedRect': 0x16460, 'unhide': 0x924C0,
@@ -24,7 +19,7 @@ def test_publics_9549(pdb_9549):
 
 
 def test_publics_9278(pdb_9278):
-    got = by_field(publics(pdb_9278, list(HOOKED.values())))
+    got = pdb_rvas(pdb_9278, HOOKED)
     assert got['getAutoHideFlags'] == 91104
     assert got['setAutoHideFlags'] == 599328
     assert got['slideWindow'] == 389216

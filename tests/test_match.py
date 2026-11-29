@@ -2,7 +2,7 @@ import re
 
 import pytest
 
-from matcher import FIELDS, HOOKED, OPTIONAL
+from matcher import FIELDS, HOOKED, OPTIONAL, pdb_rvas
 from matcher.match import format_entry, match_build, pick_reference
 from matcher.pdb import publics
 from matcher.pe import PE
@@ -18,13 +18,11 @@ EXPECTED_9807 = {
 def fields(pdb):
     """The required functions only: a reference that says nothing of the
     optional one, which the matcher must then record as absent (0)."""
-    found = publics(pdb, list(HOOKED.values()))
-    return {f: found[n] for f, n in HOOKED.items()}
+    return pdb_rvas(pdb, HOOKED)
 
 
 def all_fields(pdb):
-    found = publics(pdb, list(FIELDS.values()))
-    return {f: found[n] for f, n in FIELDS.items()}
+    return pdb_rvas(pdb)
 
 
 def without_optional(rvas):

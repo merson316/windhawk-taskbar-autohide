@@ -82,7 +82,7 @@ Compile → Enable.
 | Setting | Default | Meaning |
 |---|---|---|
 | Hide completely | on | Windows parks a hidden taskbar with a sliver still on screen so the pointer can find it. On the left, top and right edges that reads as a line along the screen edge. The mod tracks the pointer itself, so it hides every taskbar completely, on every edge. Turn this off to keep Windows' sliver; on the bottom edge, with no display below, that also hands the taskbar back to Windows' own slide. |
-| Leave edges facing another display alone | off | With a display beyond the taskbar's edge there is nowhere to hide into, so the mod keeps the taskbar's window where it is and slides its content out of it. Turn this on to leave such an edge alone instead. The bottom edge is not affected. |
+| Leave edges facing another display alone | off | With a display beyond the taskbar's edge, along all of it or only part of it, there is nowhere to hide into, so the mod keeps the taskbar's window where it is and slides its content out of it. Turn this on to leave such an edge alone instead. The bottom edge is not affected. |
 | Animation frame rate | 90 | The most frames per second for both slides; each taskbar steps at its own display's refresh rate up to this. Higher is smoother and costs more CPU; range 30-240. Disable "Taskbar auto-hide speed" if you have it — both mods pace the same reveal. |
 | Hide animation duration | 0 | How long the taskbar takes to slide out of view. 0 uses 400 ms; range 25-2000. |
 | Reveal animation duration | 0 | 0 keeps the Windows default of 200 ms; range 25-2000. |
