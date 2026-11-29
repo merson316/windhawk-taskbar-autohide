@@ -71,19 +71,20 @@ function Install {
     $version = $asked.version
     # Read once: a second run of the task without a new request refuses.
     Remove-Item -LiteralPath $request
-    if ($null -ne $asked.settings) {
-        if ($null -ne $version) { throw 'a request is for a version or for settings, not both' }
-        return Set-Settings $asked.settings
-    }
-    # A request to switch the mod off or on, as the switch in Windhawk does:
-    #   request.json   {"disabled": 1}
-    if ($null -ne $asked.disabled) {
-        if ($null -ne $version) { throw 'a request is for a version or for the switch, not both' }
-        if ($asked.disabled -isnot [int] -or ($asked.disabled -ne 0 -and $asked.disabled -ne 1)) {
-            throw "'disabled' is 0 or 1"
+    # A request is for one thing: a version, settings, or the switch.
+    $kinds = @('version', 'settings', 'disabled' | Where-Object { $null -ne $asked.$_ })
+    if ($kinds.Count -ne 1) { throw 'a request is for a version, for settings or for the switch: exactly one' }
+    switch ($kinds[0]) {
+        'settings' { return Set-Settings $asked.settings }
+        # A request to switch the mod off or on, as the switch in Windhawk does:
+        #   request.json   {"disabled": 1}
+        'disabled' {
+            if ($asked.disabled -isnot [int] -or ($asked.disabled -ne 0 -and $asked.disabled -ne 1)) {
+                throw "'disabled' is 0 or 1"
+            }
+            New-ItemProperty -LiteralPath $RegKey -Name Disabled -Value ([int]$asked.disabled) -PropertyType DWord -Force | Out-Null
+            return "disabled $($asked.disabled)"
         }
-        New-ItemProperty -LiteralPath $RegKey -Name Disabled -Value ([int]$asked.disabled) -PropertyType DWord -Force | Out-Null
-        return "disabled $($asked.disabled)"
     }
     $dll = NonEmpty 'mod.dll'
     $source = NonEmpty 'mod.wh.cpp'

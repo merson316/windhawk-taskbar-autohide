@@ -160,8 +160,11 @@ def test_install_task_runs_hidden():
     # Started after every release: a console must not flash up.
     with open(os.path.join(REPO, 'tools/install-watch-task.ps1')) as f:
         text = f.read()
+    helper = text[text.index('function Headless-Action'):]
+    helper = helper[:helper.index('\n}')]
+    assert '-Execute "conhost.exe"' in helper and '--headless $command' in helper
     action = text[text.index('$installAction ='):text.index('$principal')]
-    assert '-Execute "conhost.exe"' in action and '--headless powershell.exe' in action
+    assert 'Headless-Action "powershell.exe' in action
 
 
 class Install:

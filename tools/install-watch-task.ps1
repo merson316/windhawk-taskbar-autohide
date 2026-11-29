@@ -28,12 +28,21 @@ if ($Uninstall) {
 }
 $user = "$env:USERDOMAIN\$env:USERNAME"
 
+# conhost --headless keeps a console window from flashing up.
+function Headless-Action($command) {
+    New-ScheduledTaskAction -Execute "conhost.exe" -Argument "--headless $command"
+}
+# A second start while a run is in progress is dropped.
+function Task-Settings($minutes) {
+    New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes $minutes)
+}
+
 $log = "~/.cache/taskbar-matcher/watch.log"
 # No fixed wait at logon: the watcher retries its first git fetch until the
 # SSH key and the network are ready (see fetch_when_reachable).
 $cmd = "mkdir -p ~/.cache/taskbar-matcher && cd $RepoPath && { date; tools/watch-build.sh; } >> $log 2>&1"
-# conhost --headless keeps a console window from flashing up at sign-in.
-$action = New-ScheduledTaskAction -Execute "conhost.exe" -Argument "--headless wsl.exe -e bash -lc `"$cmd`""
+$action = Headless-Action "wsl.exe -e bash -lc `"$cmd`""
 # Servicing event 4, "A reboot is necessary before package ... can be changed
 # to the Installed state", is logged once an update's files are staged. The
 # Setup log is readable without elevation, so the task needs none.
@@ -49,8 +58,7 @@ $triggers = @(
 )
 # One update logs event 4 for several packages at once: while a run is in
 # progress the others are dropped.
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+$settings = Task-Settings 30
 Register-ScheduledTask -TaskName $name -Action $action -Trigger $triggers -Settings $settings -Force `
     -Description "Checks running and staged taskbar.dll builds for the auto-hide mod; opens a PR that releases itself once CI passes, or warns." | Out-Null
 
@@ -60,12 +68,9 @@ Register-ScheduledTask -TaskName $name -Action $action -Trigger $triggers -Setti
 # reach the \\wsl.localhost share. It runs as this user, with highest
 # privileges, to write Windhawk's HKLM key and ProgramData folder.
 $script = Join-Path $env:LOCALAPPDATA "taskbar-autohide\install\install-mod.ps1"
-# conhost --headless, as for the watch task: no console flashes up.
-$installAction = New-ScheduledTaskAction -Execute "conhost.exe" `
-    -Argument "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$script`""
+$installAction = Headless-Action "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$script`""
 $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
-$installSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-    -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+$installSettings = Task-Settings 5
 Register-ScheduledTask -TaskName $installName -Action $installAction -Principal $principal `
     -Settings $installSettings -Force `
     -Description "Installs a released version of the taskbar auto-hide mod in Windhawk; started by the watcher." | Out-Null
