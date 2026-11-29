@@ -25,8 +25,6 @@ import shutil
 import subprocess
 import time
 
-import watch_build as wb
-
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 COMPILE = os.path.join(TOOLS, 'compile-mod.sh')
 MOD = 'local@taskbar-autohide-any-edge'
@@ -139,10 +137,7 @@ def stage(version, staging, source):
     """Compile source, v{version} as origin tagged it, into staging, with
     install-mod.ps1, the request for the elevated task, and any runtime
     library the compiler has that differs from the installed one."""
-    os.makedirs(staging, exist_ok=True)
-    for name in ('result.json', 'request.json', 'mod.dll', 'mod.wh.cpp', *(f'{n}.whl' for n in RUNTIME)):
-        if os.path.exists(os.path.join(staging, name)):
-            os.remove(os.path.join(staging, name))
+    clear_staging(staging, 'mod.dll', 'mod.wh.cpp', *(f'{n}.whl' for n in RUNTIME))
     with open(os.path.join(staging, 'mod.wh.cpp'), 'w', newline='') as f:
         f.write(source)
     subprocess.run([COMPILE, os.path.join(staging, 'mod.wh.cpp'), os.path.join(staging, 'mod.dll')],
@@ -152,9 +147,33 @@ def stage(version, staging, source):
         installed = os.path.join(data_dir(), 'Engine', 'Mods', '64', f'{name}.whl')
         if os.path.isfile(ours) and not _same_file(ours, installed):
             shutil.copy2(ours, os.path.join(staging, f'{name}.whl'))   # copy2: keep the mtime, as Windhawk does
+    write_request(staging, {'version': version})
+
+
+def clear_staging(staging, *names):
+    """Make staging, without an earlier run's request, result or `names`."""
+    os.makedirs(staging, exist_ok=True)
+    for name in ('result.json', 'request.json', *names):
+        if os.path.exists(os.path.join(staging, name)):
+            os.remove(os.path.join(staging, name))
+
+
+def write_request(staging, request):
+    """Put install-mod.ps1 and the request for it in staging."""
     shutil.copyfile(os.path.join(TOOLS, 'install-mod.ps1'), os.path.join(staging, 'install-mod.ps1'))
     with open(os.path.join(staging, 'request.json'), 'w') as f:
-        json.dump({'version': version}, f)
+        json.dump(request, f)
+
+
+def run_task(staging, hint=''):
+    """Start the elevated task on what is staged and return its result.json.
+    Raises InstallError if the task cannot start (the message ends with hint)
+    or does not answer in time; OSError if schtasks cannot run."""
+    r = subprocess.run([os.environ.get('SCHTASKS_CMD', 'schtasks.exe'), '/run', '/tn', TASK],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        raise InstallError(f'cannot start the {TASK} task ({(r.stderr or r.stdout).strip()}){hint}')
+    return _wait_for_result(os.path.join(staging, 'result.json'))
 
 
 def _wait_for_result(path):
@@ -180,17 +199,12 @@ def install(version, source):
     try:
         staging = staging_dir()
         stage(version, staging, source)
-        r = subprocess.run([os.environ.get('SCHTASKS_CMD', 'schtasks.exe'), '/run', '/tn', TASK],
-                           capture_output=True, text=True)
+        result = run_task(staging, '; run tools/install-watch-task.ps1 as admin')
     except subprocess.CalledProcessError as e:
         lines = (e.stderr or '').strip().splitlines() or [f'{e.cmd[0]} exited {e.returncode}']
         raise InstallError(lines[-1]) from None
     except OSError as e:
         raise InstallError(str(e)) from None
-    if r.returncode != 0:
-        raise InstallError(f'cannot start the {TASK} task ({(r.stderr or r.stdout).strip()}); '
-                           'run tools/install-watch-task.ps1 as admin')
-    result = _wait_for_result(os.path.join(staging, 'result.json'))
     if not isinstance(result, dict) or not result.get('ok'):
         raise InstallError(str(result.get('error') if isinstance(result, dict) else result))
     print(f'installed v{version}: {result.get("dll")}')

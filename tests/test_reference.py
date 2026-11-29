@@ -5,8 +5,6 @@ import pytest
 from matcher import reference
 from matcher.pe import PE
 
-WINSXS = '/mnt/c/Windows/WinSxS'
-
 
 def test_unreadable_candidate_is_skipped(tmp_path, monkeypatch, dll_9278, dll_9549, dll_9807):
     for n, dll in (('a', dll_9278), ('b', dll_9549)):

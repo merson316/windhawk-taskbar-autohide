@@ -1,8 +1,6 @@
 import subprocess
 
-from matcher import HOOKED
 from matcher.buildcheck import accepted_layouts, check_build, os_builds
-from matcher.pdb import publics
 from matcher.pe import PE
 
 

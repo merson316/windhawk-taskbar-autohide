@@ -14,8 +14,9 @@ the build is still accepted, with that function recorded as absent (0)."""
 import struct
 from dataclasses import dataclass, field
 
-from . import FIELDS, HOOKED, OPTIONAL, anchors, row_values
+from . import FIELDS, HOOKED, OPTIONAL, anchors, format_row
 from .code import Function, similarity
+from .pe import SCN_MEM_EXECUTE
 
 EXACT = 0.999   # getStuckPlace: an 18-byte leaf that must not change at all
 CLOSE = 0.85    # observed 9549 -> 9807 minimum for a true match was 0.908
@@ -64,7 +65,7 @@ def _pointers(pe, rva):
     needle = struct.pack('<Q', pe.image_base + rva)
     out = []
     for _, va, _, ptr, raw_size, chars in pe.sections:
-        if chars & 0x20000000:
+        if chars & SCN_MEM_EXECUTE:
             continue
         blob = pe.data[ptr:ptr + raw_size]
         i = blob.find(needle)
@@ -96,10 +97,16 @@ def same_slot(new, ref, cand, ref_rva, pairs):
     return agree >= SLOT_ANCHORS
 
 
+def _fill(row, cand, verdict):
+    """Show candidate (rva, Function, similarity, imports, offsets) in row."""
+    c, fn, sim, imp, off = cand
+    row.rva, row.size, row.similarity, row.imports_equal, row.offsets_equal = c, fn.size, sim, imp, off
+    row.verdict = verdict
+
+
 def match_build(new, ref, ref_rvas):
     found, rows, turned_down = {}, [], {}
-    order = ['getAutoHideFlags', 'getStuckPlace', 'setAutoHideFlags', 'unhide',
-             'getDockedRect', 'slideWindow', 'permitAutoHide', 'secondaryTrayUnhide']
+    # In the order they are matched: getDockedRect is found from getAutoHideFlags.
     sources = {
         'getAutoHideFlags': ('ScanForOffsets shape', lambda: anchors.get_auto_hide_flags(new)),
         'getStuckPlace': ('exact bytes', lambda: anchors.get_stuck_place(new)),
@@ -110,8 +117,8 @@ def match_build(new, ref, ref_rvas):
         'permitAutoHide': ('member-offset pattern', lambda: anchors.permit_auto_hide(new)),
         'secondaryTrayUnhide': ('"AutoHideOnTaskbarShow"', lambda: anchors.secondary_tray_unhide(new)),
     }
-    for name in order:
-        anchor, find = sources[name]
+    starts = {start for start, _ in new.functions()}
+    for name, (anchor, find) in sources.items():
         if name in OPTIONAL and name not in ref_rvas:
             rows.append(Row(name, anchor, [], verdict='not in the reference'))
             continue
@@ -122,7 +129,6 @@ def match_build(new, ref, ref_rvas):
         row = Row(name, anchor, cands)
         ref_fn = Function(ref, ref_rvas[name])
         accepted = []
-        starts = {start for start, _ in new.functions()}
         for c in cands:
             # Hooking a few bytes into a function passes every similarity
             # gate and crashes Explorer. Only getStuckPlace, a leaf with no
@@ -132,18 +138,16 @@ def match_build(new, ref, ref_rvas):
                 continue
             fn = Function(new, c)
             ok, sim, imp, off = _accept(name, fn, ref_fn)
+            cand = (c, fn, sim, imp, off)
             if ok:
-                accepted.append((c, fn, sim, imp, off))
+                accepted.append(cand)
                 continue
-            turned_down.setdefault(name, []).append((c, fn, sim, imp, off))
+            turned_down.setdefault(name, []).append(cand)
             if sim > row.similarity:
-                row.rva, row.size, row.similarity, row.imports_equal, row.offsets_equal = c, fn.size, sim, imp, off
-                row.verdict = 'rejected'
+                _fill(row, cand, 'rejected')
         if len(accepted) == 1:
-            c, fn, sim, imp, off = accepted[0]
-            row.rva, row.size, row.similarity, row.imports_equal, row.offsets_equal = c, fn.size, sim, imp, off
-            row.verdict = 'ok'
-            found[name] = c
+            _fill(row, accepted[0], 'ok')
+            found[name] = accepted[0][0]
         elif len(accepted) > 1:
             row.verdict = f'ambiguous: {", ".join(hex(a[0]) for a in accepted)}'
         rows.append(row)
@@ -156,10 +160,8 @@ def match_build(new, ref, ref_rvas):
         in_slot = [t for t in turned_down.get(row.field, [])
                    if t[3] and same_slot(new, ref, t[0], ref_rvas[row.field], pairs)]
         if len(in_slot) == 1:
-            c, fn, sim, imp, off = in_slot[0]
-            row.rva, row.size, row.similarity, row.imports_equal, row.offsets_equal = c, fn.size, sim, imp, off
-            row.verdict = 'ok (vtable slot)'
-            found[row.field] = c
+            _fill(row, in_slot[0], 'ok (vtable slot)')
+            found[row.field] = in_slot[0][0]
     for row in rows:
         if row.field not in OPTIONAL:
             continue
@@ -174,25 +176,18 @@ def match_build(new, ref, ref_rvas):
     return MatchResult({f: found.get(f, 0) if f in OPTIONAL else found[f] for f in FIELDS}, rows)
 
 
-def _version(pe):
-    return tuple(int(p) for p in pe.file_version().split('.'))
-
-
 def pick_reference(new, candidates):
     """The newest (DLL, PDB) candidate strictly older than the new build."""
-    older = [c for c in candidates if _version(c[0]) < _version(new)]
+    older = [c for c in candidates if c[0].version() < new.version()]
     if not older:
         raise LookupError(f'no reference build older than {new.file_version()}')
-    return max(older, key=lambda c: _version(c[0]))
+    return max(older, key=lambda c: c[0].version())
 
 
 def format_entry(new, rvas):
     guid, age = new.codeview()
-    d4 = ', '.join(f'0x{b:02X}' for b in guid.bytes[8:])
-    values = row_values(rvas)
-    return (f'    {{L"{new.file_version()}",\n'
-            f'     {{0x{guid.time_low:08X}, 0x{guid.time_mid:04X}, 0x{guid.time_hi_version:04X}, {{{d4}}}}},\n'
-            f'     {age}, {values}}},\n')
+    return format_row(new.file_version(), (guid.time_low, guid.time_mid, guid.time_hi_version, guid.bytes[8:]),
+                      age, rvas)
 
 
 def evidence_table(result):

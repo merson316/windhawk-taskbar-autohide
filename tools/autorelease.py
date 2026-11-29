@@ -22,7 +22,6 @@ release. The whole step stops waiting after RELEASE_DEADLINE seconds
 import datetime
 import json
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -31,6 +30,7 @@ from collections import namedtuple
 
 import watch_build as wb
 import windhawk_install
+from matcher.apply import mod_version
 
 BuildPR = namedtuple('BuildPR', 'number branch sha created draft')
 REQUIRED = ('Python tests', "Compile with Windhawk's compiler")
@@ -166,10 +166,9 @@ def _release_in(clone, pr):
         raise Stale(f'PR #{pr.number} is not based on the current main')
     # The version is the PR's own @version, read at the commit CI passed on.
     src = wb.git('-C', clone, 'show', f'{pr.sha}:{wb.SRC}', check=False)
-    m = re.search(r'(?m)^// @version\s+(\S+)$', src.stdout)
-    if not m:
+    version = mod_version(src.stdout)
+    if not version:
         raise ReleaseRefused(f'PR #{pr.number} has no @version at {pr.sha[:12]}')
-    version = m[1]
     r = subprocess.run(['tools/release.sh', version, '--pr', str(pr.number), '--auto', '--sha', pr.sha],
                        cwd=clone, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     print(r.stdout, end='')
@@ -188,11 +187,6 @@ def _release_in(clone, pr):
     # What is installed is what was tagged, read here before the clone goes.
     source = wb.git('-C', clone, 'show', f'refs/tags/v{version}:{wb.SRC}').stdout
     return version, url.strip(), source
-
-
-def release(pr):
-    """Release pr; return the version released. Raises ReleaseRefused."""
-    return _release(pr)[0]
 
 
 def release_deadline():

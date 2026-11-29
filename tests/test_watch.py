@@ -1,6 +1,5 @@
 import http.server
 import os
-import re
 import shutil
 import subprocess
 import threading
@@ -8,30 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from conftest import REPO, drop_9807, stage
 from matcher import HOOKED
 from matcher.pdb import publics
 from matcher.pe import PE
-
-REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-
-
-@pytest.fixture
-def msdl(request):
-    status = getattr(request, 'param', 404)
-
-    class H(http.server.BaseHTTPRequestHandler):
-        def _reply(self):
-            self.send_response(status)
-            self.end_headers()
-        do_HEAD = do_GET = _reply
-
-        def log_message(self, *a):
-            pass
-
-    srv = http.server.HTTPServer(('127.0.0.1', 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield f'http://127.0.0.1:{srv.server_port}'
-    srv.shutdown()
 
 
 @pytest.fixture
@@ -64,13 +43,6 @@ def symbol_server():
     srv.shutdown()
 
 
-def stage(tmp_path, dll, ver):
-    """Put a taskbar.dll in the test WinSxS, as Windows does before the restart."""
-    d = tmp_path / f'WinSxS/amd64_microsoft-windows-taskbar-dll_31bf3856ad364e35_10.0.26100.{ver}_none_0'
-    d.mkdir(parents=True)
-    os.symlink(dll, d / 'Taskbar.dll')
-
-
 @pytest.fixture(autouse=True)
 def reference_build(tmp_path, monkeypatch, dll_9549, pdb_9549):
     """A WinSxS and symbol cache holding only 9549 with its PDB, so the
@@ -93,7 +65,7 @@ def checkout(tmp_path):
     author = tmp_path / 'author'
     subprocess.run(['git', 'clone', '-q', str(origin), str(author)], check=True)
     src = author / 'src/taskbar-autohide-any-edge.wh.cpp'
-    src.write_text(re.sub(r'    // Matched against 10\.0\.26100\.9549.*?0x35C40\},\n', '', src.read_text(), flags=re.S))
+    src.write_text(drop_9807(src.read_text()))
     subprocess.run(['git', '-C', str(author), 'commit', '-qam', 'test: drop 9807'], check=True)
     subprocess.run(['git', '-C', str(author), 'push', '-q', 'origin', 'HEAD:main'], check=True)
     clone = tmp_path / 'repo'

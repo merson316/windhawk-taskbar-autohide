@@ -1,5 +1,6 @@
 """Finds the mod's hooked taskbar.dll functions in builds Microsoft has not
 published symbols for, by matching them against a build that has a PDB."""
+from .pdb import publics
 
 # Field name (as in the mod's KnownBuild struct, in its order) -> public symbol.
 # HOOKED are the functions the mod cannot run without: a build is accepted only
@@ -36,6 +37,12 @@ def reference_rvas(found):
     return {f: found[n] for f, n in FIELDS.items() if n in found}
 
 
+def pdb_rvas(pdb, fields=FIELDS):
+    """Field -> RVA of each of `fields` (field -> public symbol) the PDB has."""
+    found = publics(pdb, list(fields.values()))
+    return {f: found[n] for f, n in fields.items() if n in found}
+
+
 def row_values(rvas):
     """A kKnownBuilds row's addresses as written in the table: the required
     ones, then the optional ones up to the last that is known. C++ zero-fills
@@ -45,3 +52,13 @@ def row_values(rvas):
     while len(values) > len(HOOKED) and not values[-1]:
         values.pop()
     return ', '.join(f'0x{v:X}' for v in values)
+
+
+def format_row(version, guid, age, rvas):
+    """A kKnownBuilds initializer, as the table holds it. guid is the PDB's
+    (Data1, Data2, Data3, Data4 bytes)."""
+    d1, d2, d3, d4 = guid
+    d4 = ', '.join(f'0x{b:02X}' for b in d4)
+    return (f'    {{L"{version}",\n'
+            f'     {{0x{d1:08X}, 0x{d2:04X}, 0x{d3:04X}, {{{d4}}}}},\n'
+            f'     {age}, {row_values(rvas)}}},\n')

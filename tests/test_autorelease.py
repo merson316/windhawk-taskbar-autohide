@@ -1,131 +1,16 @@
 """The watcher releases its own build PRs once CI passes on their exact head,
 oldest first, in a throwaway clone; the owner's checkout is never touched."""
-import json
 import os
-import re
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 
 import pytest
 
 sys.path.insert(0, os.path.dirname(__file__))
-from conftest import FAKE  # noqa: E402
+from conftest import SRC, git, next_minor, stage  # noqa: E402
 import fake_gh  # noqa: E402
 from fake_gh import ACTIONS  # noqa: E402
-from test_watch import msdl, stage  # noqa: E402,F401  (msdl is a fixture)
-
-from matcher import reference  # noqa: E402
-from matcher.apply import apply_entry  # noqa: E402
-
-REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-SRC = 'src/taskbar-autohide-any-edge.wh.cpp'
-OLD = '2026-01-01T00:00:00Z'
-
-
-def git(cwd, *args):
-    return subprocess.run(['git', '-C', str(cwd), *args], check=True, capture_output=True, text=True).stdout.strip()
-
-
-class World:
-    def __init__(self, tmp):
-        self.tmp = tmp
-        self.origin = tmp / 'origin.git'
-        self.author = tmp / 'author'
-        self.checkout = tmp / 'repo'
-        self.state = tmp / 'gh.json'
-        self.gh_log = tmp / 'gh.log'
-        self.notes = tmp / 'notify.log'
-        self.bin = tmp / 'bin'
-
-    def gh(self, **changes):
-        state = json.loads(self.state.read_text()) if self.state.exists() else {'prs': []}
-        state.update(changes)
-        self.state.write_text(json.dumps(state))
-        return state
-
-    def pr(self, number, build='10.0.26100.9999', created=OLD, draft=False, cross=False, signed=True):
-        """A PR shaped like the watcher's for `build`, published as #number."""
-        branch = f'build/{build}'
-        git(self.author, 'fetch', '-q', 'origin')
-        git(self.author, 'switch', '-q', '-C', branch, 'origin/main')
-        entry = FAKE.replace('10.0.26100.9999', build)
-        apply_entry(str(self.author / SRC), str(self.author / 'README.md'), entry, build, '10.0.26100.9807')
-        git(self.author, 'add', SRC, 'README.md')
-        pre = [] if signed else ['-c', 'commit.gpgsign=false']
-        git(self.author, *pre, 'commit', '-q', '-m', f'feat: built-in addresses for taskbar.dll {build}\n\n'
-            'Matched against 10.0.26100.9807 by tools/match-build.py.\n')
-        sha = git(self.author, 'rev-parse', 'HEAD')
-        git(self.author, 'push', '-q', '-f', 'origin', f'HEAD:refs/heads/{branch}', f'HEAD:refs/pull/{number}/head')
-        state = self.gh()
-        state['prs'].append({'number': number, 'headRefName': branch, 'headRefOid': sha, 'createdAt': created,
-                             'isDraft': draft, 'isCrossRepository': cross, 'baseRefName': 'main', 'body': ''})
-        self.gh(prs=state['prs'])
-        return sha
-
-    def next_version(self):
-        v = re.search(r'(?m)^// @version\s+(\d+)\.(\d+)\.\d+$', git(self.origin, 'show', f'main:{SRC}'))
-        return f'{v[1]}.{int(v[2]) + 1}.0'
-
-    def log(self):
-        return self.gh_log.read_text() if self.gh_log.exists() else ''
-
-    def notified(self):
-        return self.notes.read_text() if self.notes.exists() else ''
-
-    def env(self, msdl_base):
-        return {'PATH': f'{self.bin}:{os.environ["PATH"]}', 'GH_STATE': str(self.state), 'GH_LOG': str(self.gh_log),
-                'GH_ORIGIN': str(self.origin), 'MSDL_BASE': msdl_base, 'CI_EVERY': '0.05', 'CI_WAIT': '2',
-                'NOTIFY_CMD': f'sh -c \'echo "$*" >> {self.notes}\' notify',
-                # Installing stops at the layout check: no Windhawk here.
-                'WINDHAWK_DIR': str(self.tmp / 'no-windhawk'), 'WINDHAWK_DATA': str(self.tmp / 'no-windhawk-data'),
-                'INSTALL_STAGING': str(self.tmp / 'staging'), 'REG_CMD': 'false', 'SCHTASKS_CMD': 'false'}
-
-
-@pytest.fixture
-def world(tmp_path):
-    """origin/main holds the tools being edited here (a clone made to release
-    must run them) but not 9807, and a check-builds.py that stays off the
-    network. The owner's checkout is a clone of it."""
-    w = World(tmp_path)
-    subprocess.run(['git', 'clone', '-q', '--bare', REPO, str(w.origin)], check=True)
-    git(w.origin, 'symbolic-ref', 'HEAD', 'refs/heads/main')
-    git(w.origin, 'update-ref', 'refs/heads/main', git(REPO, 'rev-parse', 'HEAD'))
-    subprocess.run(['git', 'clone', '-q', str(w.origin), str(w.author)], check=True)
-    src = w.author / SRC
-    src.write_text(re.sub(r'    // Matched against 10\.0\.26100\.9549.*?0x35C40\},\n', '', src.read_text(), flags=re.S))
-    for d in ('tools', '.github'):
-        shutil.copytree(os.path.join(REPO, d), w.author / d, dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns('__pycache__'))
-    (w.author / 'tools/check-builds.py').write_text('')
-    git(w.author, 'add', '-A', 'src', 'tools', '.github')
-    git(w.author, 'commit', '-q', '-m', 'test: drop 9807, tools under test')
-    git(w.author, 'push', '-q', 'origin', 'HEAD:main')
-    subprocess.run(['git', 'clone', '-q', str(w.origin), str(w.checkout)], check=True)
-    os.symlink(os.path.join(REPO, '.venv'), w.checkout / '.venv')
-    (w.checkout / '.git/info/exclude').write_text('.venv\n')
-    w.bin.mkdir()
-    shutil.copy(os.path.join(REPO, 'tests/fake_gh.py'), w.bin / 'gh')
-    (w.bin / 'gh').chmod(0o755)
-    w.gh()
-    return w
-
-
-@pytest.fixture
-def ar(world, msdl, monkeypatch):
-    """autorelease, run in-process from the owner's checkout."""
-    for k, v in world.env(msdl).items():
-        monkeypatch.setenv(k, v)
-    monkeypatch.chdir(world.checkout)
-    import autorelease
-    import watch_build
-    monkeypatch.setattr(watch_build, 'REPO', str(world.checkout))
-    (world.tmp / 't').mkdir()
-    monkeypatch.setattr(tempfile, 'tempdir', str(world.tmp / 't'))
-    monkeypatch.setattr(reference, 'CACHE', str(world.tmp / 'cache'))
-    return autorelease
 
 
 def test_green_pr_released(world, ar):
@@ -216,7 +101,7 @@ def test_refused_release_toasts_once(world, ar):
     world.pr(5, signed=False)
     for _ in range(2):
         with pytest.raises(ar.ReleaseRefused):
-            ar.release(ar.pending_build_prs()[0])
+            ar._release(ar.pending_build_prs()[0])
     assert ar.release_pending(set()) == []
     assert ar.release_pending(set()) == []
     assert world.notified().count('Taskbar 10.0.26100.9999: release refused') == 1
@@ -254,8 +139,7 @@ def test_second_pr_reopened_after_release(world, tmp_path, msdl, dll_9549, dll_9
     assert log.count('pr create') == 2
     assert (f'pr close 100 --delete-branch --comment Superseded by v{first}; '
             'the watcher reopens it from the new main.') in log
-    major, minor, _ = first.split('.')
-    second = f'{major}.{int(minor) + 1}.0'
+    second = next_minor(first)
     assert git(world.origin, 'cat-file', '-t', f'v{first}') == 'tag'
     # The reopened PR was opened on this run, so its CI was waited on and it released too.
     assert git(world.origin, 'cat-file', '-t', f'v{second}') == 'tag'

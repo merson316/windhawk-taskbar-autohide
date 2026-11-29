@@ -13,7 +13,6 @@ _cs.detail = True
 # Registers whose displacements are stack slots, not object members. MSVC
 # addresses the frame through R11 in epilogues (lea r11,[rsp+N]).
 _FRAME_REGS = {x86.X86_REG_RSP, x86.X86_REG_RBP, x86.X86_REG_RIP, x86.X86_REG_R11}
-_HEX = re.compile(r'0x[0-9a-f]+')
 _MAX_LEAF = 0x1000
 
 

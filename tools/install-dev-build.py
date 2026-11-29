@@ -19,13 +19,11 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import windhawk_install  # noqa: E402
-from make_debug_build import debug_source  # noqa: E402
-
-KEY = r'HKLM\SOFTWARE\Windhawk\Engine\Mods\local@taskbar-autohide-any-edge'
+from make_debug_build import SRC, debug_source  # noqa: E402
 
 
 def installed_version():
-    out = subprocess.run(['reg.exe', 'query', KEY, '/v', 'Version'], capture_output=True, text=True, cwd='/mnt/c').stdout
+    out = subprocess.run(['reg.exe', 'query', windhawk_install.KEY, '/v', 'Version'], capture_output=True, text=True, cwd='/mnt/c').stdout
     m = re.search(r'Version\s+REG_SZ\s+(\d+)\.(\d+)\.(\d+)', out)
     if not m:
         sys.exit('cannot read the installed Version')
@@ -34,8 +32,7 @@ def installed_version():
 
 def main():
     args = [a for a in sys.argv[1:] if a != '--debug']
-    path = args[0] if args else os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'taskbar-autohide-any-edge.wh.cpp')
+    path = args[0] if args else SRC
     with open(path, newline='') as f:
         source = f.read()
     if '--debug' in sys.argv[1:]:

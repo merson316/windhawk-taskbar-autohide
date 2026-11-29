@@ -6,10 +6,9 @@ import sys
 
 import pytest
 
-from matcher import FIELDS, HOOKED
+from matcher import FIELDS, HOOKED, pdb_rvas
 from matcher.apply import apply_entry, known_builds
 from matcher.match import format_entry
-from matcher.pdb import publics
 from matcher.pe import PE
 
 from conftest import FAKE
@@ -92,8 +91,7 @@ def test_apply_duplicate_refused(copies):
 
 def test_verify_against_9549_pdb(copies, dll_9549, pdb_9549):
     src, readme = copies
-    found = publics(pdb_9549, list(HOOKED.values()))
-    rvas = {f: found[n] for f, n in HOOKED.items()}
+    rvas = pdb_rvas(pdb_9549, HOOKED)
     apply_entry(src, readme, format_entry(PE(dll_9549), rvas), '10.0.26100.9549', '10.0.26100.9278')
     cmd = [sys.executable, 'tools/verify-known-build.py', '--src', str(src), '--pdb', pdb_9549,
            '--version', '10.0.26100.9549']
@@ -107,8 +105,7 @@ def test_verify_against_9549_pdb(copies, dll_9549, pdb_9549):
 
 def verify_optional(copies, dll, pdb, optional):
     src, readme = copies
-    found = publics(pdb, list(FIELDS.values()))
-    rvas = {f: found[n] for f, n in FIELDS.items()}
+    rvas = pdb_rvas(pdb)
     real = rvas['secondaryTrayUnhide']
     rvas['secondaryTrayUnhide'] = optional(real)
     apply_entry(src, readme, format_entry(PE(dll), rvas), '10.0.26100.9549', '10.0.26100.9278')

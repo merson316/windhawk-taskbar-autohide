@@ -7,10 +7,7 @@ mod's settings key is read-only for an ordinary account.
 
 Values are whole numbers. Windhawk tells the running mod to read them again.
 """
-import json
 import os
-import shutil
-import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -27,19 +24,10 @@ def main(argv):
     if not settings:
         sys.exit(__doc__)
     staging = wi.staging_dir()
-    os.makedirs(staging, exist_ok=True)
-    for name in ('result.json', 'request.json'):
-        if os.path.exists(os.path.join(staging, name)):
-            os.remove(os.path.join(staging, name))
-    shutil.copyfile(os.path.join(wi.TOOLS, 'install-mod.ps1'), os.path.join(staging, 'install-mod.ps1'))
-    with open(os.path.join(staging, 'request.json'), 'w') as f:
-        json.dump({'settings': settings}, f)
-    r = subprocess.run([os.environ.get('SCHTASKS_CMD', 'schtasks.exe'), '/run', '/tn', wi.TASK],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.exit(f'cannot start the {wi.TASK} task ({(r.stderr or r.stdout).strip()})')
+    wi.clear_staging(staging)
+    wi.write_request(staging, {'settings': settings})
     try:
-        result = wi._wait_for_result(os.path.join(staging, 'result.json'))
+        result = wi.run_task(staging)
     except wi.InstallError as e:
         sys.exit(str(e))
     if not isinstance(result, dict) or not result.get('ok'):

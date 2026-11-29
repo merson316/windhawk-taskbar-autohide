@@ -86,14 +86,20 @@ def fetch_dll(timestamp, size):
     return _download(f'{MSDL}/taskbar.dll/{key}/taskbar.dll', path, _is_pe, 'PE file')
 
 
-def auto_reference(new):
-    cands = []
+def winsxs_builds():
+    """Every readable taskbar.dll in WinSxS, as a PE."""
     for dll in glob.glob(f'{WINSXS}/amd64_microsoft-windows-taskbar-dll_*/Taskbar.dll'):
         try:
             pe = PE(dll)
             pe.pdb_key()
         except (OSError, ValueError, struct.error):
             continue   # one unreadable copy must not stop the search
+        yield pe
+
+
+def auto_reference(new):
+    cands = []
+    for pe in winsxs_builds():
         if pe.pdb_key() == new.pdb_key():
             continue
         pdb = fetch_pdb(pe.pdb_key())
