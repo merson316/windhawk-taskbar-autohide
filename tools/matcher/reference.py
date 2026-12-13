@@ -60,12 +60,16 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def pdb_published(key):
     """(published, HTTP status) for this PDB key on the symbol server. Only a
-    404 means not published; callers treat other errors as unknown."""
-    req = urllib.request.Request(f'{MSDL}/Taskbar.pdb/{key}/Taskbar.pdb', method='HEAD', headers=_UA)
+    404 means not published; callers treat other errors as unknown. A GET, not
+    a HEAD: since December 2026 msdl answers HEAD with 405 for some keys. The
+    redirect is not followed and the body is not read, so nothing is downloaded."""
+    req = urllib.request.Request(f'{MSDL}/Taskbar.pdb/{key}/Taskbar.pdb', headers=_UA)
     try:
-        status = urllib.request.build_opener(_NoRedirect).open(req, timeout=30).status
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=30) as r:
+            status = r.status
     except urllib.error.HTTPError as e:
         status = e.code
+        e.close()
     return status in (200, 302), status
 
 

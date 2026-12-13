@@ -18,6 +18,7 @@ def symbol_server():
     """A stand-in symbol server that has the PDBs in `published` (key -> path)
     and answers 404 for everything else."""
     published = {}
+    options = SimpleNamespace(head_allowed=True)
 
     class H(http.server.BaseHTTPRequestHandler):
         def _reply(self, body):
@@ -29,6 +30,10 @@ def symbol_server():
                 self.wfile.write(open(pdb, 'rb').read())
 
         def do_HEAD(self):
+            if not options.head_allowed:   # msdl began refusing HEAD in Dec 2026
+                self.send_response(405)
+                self.end_headers()
+                return
             self._reply(False)
 
         def do_GET(self):
@@ -39,7 +44,7 @@ def symbol_server():
 
     srv = http.server.HTTPServer(('127.0.0.1', 0), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield SimpleNamespace(url=f'http://127.0.0.1:{srv.server_port}', published=published)
+    yield SimpleNamespace(url=f'http://127.0.0.1:{srv.server_port}', published=published, options=options)
     srv.shutdown()
 
 
@@ -118,6 +123,14 @@ def test_watch_skips_when_pdb_published(checkout, dll_9807, pdb_9807, symbol_ser
     assert p.returncode == 0, p.stderr
     assert 'symbols published, mod checks pass: 10.0.26100.9807' in p.stdout
     assert notes == ''
+
+
+def test_watch_published_when_server_refuses_head(checkout, dll_9807, pdb_9807, symbol_server):
+    symbol_server.options.head_allowed = False
+    symbol_server.published[PE(dll_9807).pdb_key()] = pdb_9807
+    p, _ = run(checkout, dll_9807, symbol_server.url)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert 'symbols published, mod checks pass: 10.0.26100.9807' in p.stdout
 
 
 def test_watch_opens_ready_pr(checkout, dll_9807, msdl):
